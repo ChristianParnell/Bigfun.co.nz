@@ -2,6 +2,7 @@ name = "bigfun-co-nz"
 main = "worker.mjs"
 compatibility_date = "2025-04-01"
 workers_dev = true
+keep_vars = true
 [assets]
 directory = "./dist"
 binding = "ASSETS"
@@ -14,12 +15,7 @@ KIWI_ENABLED = "false"
 KIWI_CLIENT_VERIFIED = "false"
 # Add a private KIWI_LICENCE_ISSUER service binding only after the real app format is verified.
 TRIAL_URL = ""
-NZ_SHIPPING_CENTS = ""
-PAYPAL_CLIENT_ID = ""
-PAYPAL_MERCHANT_ID = ""
-PAYPAL_WEBHOOK_ID = ""
-EMAIL_FROM = ""
-TEST_EMAIL = ""
+# Configure PayPal credentials, webhook ID, shipping and email settings in the Worker dashboard.
 [[d1_databases]]
 binding = "DB"
 database_name = "bigfun-orders"
