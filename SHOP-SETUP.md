@@ -1,6 +1,6 @@
 # BigFun shop — PayPal setup and acceptance guide
 
-Development branch: feature/shop-paypal. Live website unchanged. Software licence: NZ$389 one-time, fixed on the server. BFIO board: NZ$95, fixed on the server. Shipping fee and final specifications are awaiting owner approval. Both purchase flags remain false. Cloudflare hosts the website/backend; GitHub remains the source repository.
+Development branch: feature/kiwi-in-app-activation. Software licence: NZ$389 one-time, fixed on the server. BFIO board: NZ$95, fixed on the server. Shipping fee and final specifications are awaiting owner approval. Both purchase flags remain false. Cloudflare hosts the website/backend; GitHub remains the source repository.
 
 ## 1. PayPal business account
 Register or upgrade your business account at https://www.paypal.com/nz/business. Complete legal business/identity verification and link the business bank account. Confirm your account can receive NZD and your GST treatment with your accountant. Do not share passwords or credentials in chat. Review fees, refunds, disputes and payout settings. No PayPal product catalogue is needed: server-side Orders v2 creates a separate one-time purchase with its price.
@@ -13,7 +13,7 @@ Create a Cloudflare account at https://dash.cloudflare.com. Install Node.js 22+ 
 ```sh
 git clone https://github.com/ChristianParnell/Bigfun.co.nz.git
 cd Bigfun.co.nz
-git switch feature/shop-paypal
+git switch feature/kiwi-in-app-activation
 cd shop-backend
 npm install
 npm test
@@ -53,17 +53,11 @@ SHA-256: 88afdce46de632ad77d967816a84176b2fee8ccfbcdcac24e1d9bdad80535f44
 5. Verify the download from a private browser window without GitHub sign-in; compare its checksum, extract and install. Test the 10-print limit and ensure no paid configuration is bundled. The free trial and NZ$389 licence are separate.
 For a later trial version, update the release link in shop.html, file metadata, checksum and website copy.
 
-## 6. Offline activation design
-This is a proposed protocol; keep KIWI_ENABLED=false and KIWI_CLIENT_VERIFIED=false until the real software implements and passes it.
-Generate a test key pair locally:
-```sh
-node generate-keys.mjs
-npx wrangler secret put LICENCE_PRIVATE_JWK < licence.private.json
-```
-Store private key offline in a protected backup, never commit it. The public JWK may be embedded in the client. Use distinct test and production key pairs, and production client must reject test licences. Do not use test signing keys in the released client.
-The device generates a stable 64-character lowercase hex SHA-256 device request from a suitable installation/device identity (selection depends on OS and hardware). Avoid transmitting raw hardware serial numbers. Copy it into the shop before purchase. Licence envelope JSON has format=bigfun-licence-v1, payload=base64url(UTF-8 JSON), signature=base64url(raw 64-byte P-256 ECDSA r||s signature). The signature covers UTF-8 bytes of the exact encoded payload string, not a reserialized object. Payload fields: version, product, edition, licenceId, device, issuedAt, mode. Client verifies signature with pinned public key, checks format/version/product/edition/mode/device and only then enables full functionality. Verify every startup and on protected print paths. Store signed file, never an editable unlocked boolean. Keep trial state in OS-protected storage and handle concurrent print requests atomically. Offline protection cannot guarantee resistance to OS admins, binary patching, VM snapshots or reinstall attacks; device recovery and transfer policy needed.
-After verified PayPal capture, backend records order and stores a single canonical signed licence via conditional database update. Resend emails attachment; retries reuse stored licence and order id. Client import works offline by USB/file transfer. Test real client compatibility before setting both KIWI flags true. Refunds cannot remotely revoke permanently offline licences; establish policy.
-
+## 6. In-program activation and email delivery
+The shop does not collect a device code or accept an activation key. Customers download the trial free, then pay NZ$389 through PayPal. After verified capture, the backend requests the actual compatible activation key and configuration file from a private issuer and emails both to the verified payer email. Test emails go to TEST_EMAIL. The key is entered inside Kiwi-Booth; configuration import is performed there too.
+Keep KIWI_ENABLED=false and KIWI_CLIENT_VERIFIED=false. The existing Kiwi-Booth implementation and configuration format have not been verified. The previous device-bound sample signer is not used for this checkout. Do not substitute an invented signed file for the actual format. Obtain the activation verification/generation source and representative configuration structure without exposing a master key. If the current program uses a single embedded shared key, it cannot enforce unique customer licences without a client change; prefer embedded public verification keys, not signing secrets.
+Implement a private Cloudflare Worker issuer (no public route; workers_dev=false) compatible with the actual client. Add a service binding named KIWI_LICENCE_ISSUER to the shop Worker pointing to that service, separately for test and live. The internal POST /issue receives orderId, paymentId, mode, and Idempotency-Key=orderId. It must persist and reuse exactly one bundle per order, including concurrent calls. Response JSON: format="kiwi-fulfilment-v1", activationKey, filename, contentBase64 (base64 bytes of the actual compatible configuration file). The envelope is an internal delivery contract, not a new Kiwi-Booth file format. The shop stores the canonical bundle in the existing private licence_json column and sends the activation key in the email body and config as attachment. The adapter currently limits the encoded file to 900000 characters; use private authenticated download delivery for larger files if needed. Never publish paid configuration files or keys in GitHub. Restrict database access, logs and backups; use distinct test and production issuer secrets.
+No device code means portable keys may be shareable unless the software itself implements suitable controls. Offline verification, trial enforcement, configuration tamper protection and transfer/refund policy remain client-side concerns. Test actual import, key entry, offline use, wrong keys, tampered configurations, duplicate webhook and email retries before enabling sales.
 
 ## 7. Hardware fulfilment and orders
 In Cloudflare D1 console, run:
@@ -82,7 +76,7 @@ Production queries must use mode='live'. Paid records are retained. Check pendin
 Run npm test. Use PayPal sandbox personal buyer credentials, never a real account. Test purchase of a test hardware item and NZ shipping, cancel, declined/pending cases, NZ-only shipping, missing payer email, browser closed after approval, retry capture, webhook replay, wrong merchant/amount/currency and signature rejection. Check sandbox transaction history, D1 paid state and Resend test inbox. Verify no licence on approval alone and one canonical licence after repeated completed capture events. Test free installer, ten-print enforcement and offline signed licence import on actual client. Review mobile/desktop and rental enquiry regression. Test mode redirects all order emails to TEST_EMAIL. No actual charges in sandbox.
 
 ## 9. Live switch
-Create separate Worker, D1 database, PayPal Live REST app and live webhooks. Copy wrangler.toml to ignored wrangler.live.toml, set MODE=live, correct production site URL, database ID, business merchant ID, live client ID and webhook ID. Use --config wrangler.live.toml on all commands. Store live PAYPAL_CLIENT_SECRET, RESEND_API_KEY and production LICENCE_PRIVATE_JWK as Worker secrets; keep signing keys separate for sandbox and production. Verify domain ownership, DNS, HTTPS, tax, consumer and delivery terms, returns and support. Deploy approved commit only after review. Enable only accepted products. Do not change DNS until migration approved. No payment has been enabled by committing code.
+Create separate Worker, D1 database, PayPal Live REST app and live webhooks. Copy wrangler.toml to ignored wrangler.live.toml, set MODE=live, correct production site URL, database ID, business merchant ID, live client ID and webhook ID. Use --config wrangler.live.toml on all commands. Store live PAYPAL_CLIENT_SECRET and RESEND_API_KEY as Worker secrets; bind the private production licence issuer with separately secured credentials. Verify domain ownership, DNS, HTTPS, tax, consumer and delivery terms, returns and support. Deploy approved commit only after review. Enable only accepted products. Do not change DNS until migration approved. No payment has been enabled by committing code.
 https://developers.cloudflare.com/workers/configuration/routing/custom-domains/
 
 ## 10. Costs and remaining limitations

@@ -12,6 +12,7 @@ SITE_URL = "https://replace-with-your-test-worker.workers.dev"
 PULSE_ENABLED = "false"
 KIWI_ENABLED = "false"
 KIWI_CLIENT_VERIFIED = "false"
+# Add a private KIWI_LICENCE_ISSUER service binding only after the real app format is verified.
 TRIAL_URL = ""
 NZ_SHIPPING_CENTS = ""
 PAYPAL_CLIENT_ID = ""
