@@ -53,10 +53,10 @@ async function sendOrder(e,id){
  await e.DB.prepare('UPDATE orders SET licence_json=? WHERE id=? AND licence_json IS NULL').bind(licence,id).run();
  order=await e.DB.prepare('SELECT * FROM orders WHERE id=?').bind(id).first();
  }
- // A lease prevents concurrent deliveries. Resend's idempotency key handles a crash after acceptance.
+ // Persist the first attempt; Resend's idempotency key deduplicates concurrent sends and crash retries.
  // Stop automatic retries before Resend's 24-hour idempotency window expires; investigate manually.
- const lease=await e.DB.prepare("UPDATE orders SET email_attempt_at=COALESCE(email_attempt_at,CURRENT_TIMESTAMP), tracking=tracking WHERE id=? AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours'))").bind(id).run();
- if(!lease.meta.changes)return;
+ const attempt=await e.DB.prepare("UPDATE orders SET email_attempt_at=COALESCE(email_attempt_at,CURRENT_TIMESTAMP) WHERE id=? AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours'))").bind(id).run();
+ if(!attempt.meta.changes)return;
  const recipient=e.MODE==='test'?e.TEST_EMAIL:order.email;
  const body={from:e.EMAIL_FROM,to:[recipient],subject:(e.MODE==='test'?'TEST | ':'')+'BigFun order '+id,text:'Thank you for your BigFun purchase. Order: '+id+'\nProduct: '+order.product+'\nTotal paid: NZD '+(order.amount_total/100).toFixed(2)+'\n'+(order.product==='kiwi'?'Import the attached activation file in Kiwi-Booth.':'Your order is awaiting dispatch. Contact bob@bigfun.co.nz for assistance.')};
  if(order.product==='kiwi')body.attachments=[{filename:'kiwi-booth.licence.json',content:btoa(order.licence_json)}];

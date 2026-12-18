@@ -11,6 +11,7 @@ MODE = "test"
 SITE_URL = "https://replace-with-your-test-worker.workers.dev"
 PULSE_ENABLED = "false"
 KIWI_ENABLED = "false"
+KIWI_CLIENT_VERIFIED = "false"
 TRIAL_URL = ""
 PULSE_PRICE_ID = ""
 KIWI_PRICE_ID = ""
@@ -21,3 +22,6 @@ TEST_EMAIL = ""
 binding = "DB"
 database_name = "bigfun-orders-test"
 database_id = "00000000-0000-0000-0000-000000000000"
+
+[triggers]
+crons = ["*/10 * * * *"]
