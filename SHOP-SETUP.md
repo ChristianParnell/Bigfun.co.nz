@@ -1,12 +1,12 @@
 # BigFun shop — PayPal setup and acceptance guide
 
-Development branch: feature/shop-paypal. Live website unchanged. Software licence: NZ$389 one-time, fixed on the server. Hardware price, shipping fee and final specifications are awaiting owner approval. Both purchase flags remain false. Cloudflare hosts the website/backend; GitHub remains the source repository.
+Development branch: feature/shop-paypal. Live website unchanged. Software licence: NZ$389 one-time, fixed on the server. BFIO board: NZ$95, fixed on the server. Shipping fee and final specifications are awaiting owner approval. Both purchase flags remain false. Cloudflare hosts the website/backend; GitHub remains the source repository.
 
 ## 1. PayPal business account
 Register or upgrade your business account at https://www.paypal.com/nz/business. Complete legal business/identity verification and link the business bank account. Confirm your account can receive NZD and your GST treatment with your accountant. Do not share passwords or credentials in chat. Review fees, refunds, disputes and payout settings. No PayPal product catalogue is needed: server-side Orders v2 creates a separate one-time purchase with its price.
 
 ## 2. Sandbox application
-Sign into https://developer.paypal.com/dashboard/ and select Sandbox. Under Apps & Credentials, create an app associated with your sandbox business account. Under Sandbox Accounts, identify or create a separate personal buyer. Copy the sandbox Client ID and merchant ID of the business account. The Client Secret is sensitive; never commit it. PayPal order amounts are expressed in NZD. Kiwi-Booth is hard-coded to 38900 cents. Set PULSE_PRICE_CENTS and NZ_SHIPPING_CENTS only after confirming the board price and NZ flat-rate shipping. Hardware orders currently accept NZ addresses only; software requires no shipping. No cart or stock management.
+Sign into https://developer.paypal.com/dashboard/ and select Sandbox. Under Apps & Credentials, create an app associated with your sandbox business account. Under Sandbox Accounts, identify or create a separate personal buyer. Copy the sandbox Client ID and merchant ID of the business account. The Client Secret is sensitive; never commit it. PayPal order amounts are expressed in NZD. Kiwi-Booth is hard-coded to 38900 cents. BFIO board is hard-coded to 9500 cents. Set NZ_SHIPPING_CENTS only after confirming the NZ flat-rate shipping fee. Hardware orders currently accept NZ addresses only; software requires no shipping. No cart or stock management.
 
 ## 3. Cloudflare Worker and D1
 Create a Cloudflare account at https://dash.cloudflare.com. Install Node.js 22+ and Git. Run:
@@ -33,7 +33,7 @@ npx wrangler secret put RESEND_API_KEY
 Use the assigned workers.dev HTTPS URL for testing the entire site. Configure rate limiting for POST /api/checkout and POST /api/capture before launch. GitHub Pages restricts free e-commerce hosting; do not use it as the production shop host.
 
 ## 4. PayPal webhooks and checkout
-In the sandbox app's Webhooks section, register https://YOUR-TEST-WORKER.workers.dev/api/webhook. Subscribe to CHECKOUT.ORDER.APPROVED, PAYMENT.CAPTURE.COMPLETED, PAYMENT.CAPTURE.PENDING and PAYMENT.CAPTURE.DENIED (or other capture decline event available for your account). Copy the webhook ID to PAYPAL_WEBHOOK_ID in wrangler.toml; redeploy. It is an identifier, not the app secret. Backend verifies the signature by calling PayPal's verification API, retrieves the order with its own credentials, checks merchant ID, order IDs, NZD amount, completed final capture and NZ shipping address before fulfilment. Approval alone is never payment. The browser's return triggers capture; verified approval webhook provides a backup if the browser closes. Capture uses a stable idempotency ID and re-reads the PayPal order. A unique capture ID prevents matching multiple local orders. Test missing email, unsupported shipping, pending and declined payments. No customer details should be logged or committed. Only enable PULSE_ENABLED when its actual price, shipping and specifications are confirmed. Do not enable the software flags until actual client activation passes testing.
+In the sandbox app's Webhooks section, register https://YOUR-TEST-WORKER.workers.dev/api/webhook. Subscribe to CHECKOUT.ORDER.APPROVED, PAYMENT.CAPTURE.COMPLETED, PAYMENT.CAPTURE.PENDING and PAYMENT.CAPTURE.DENIED (or other capture decline event available for your account). Copy the webhook ID to PAYPAL_WEBHOOK_ID in wrangler.toml; redeploy. It is an identifier, not the app secret. Backend verifies the signature by calling PayPal's verification API, retrieves the order with its own credentials, checks merchant ID, order IDs, NZD amount, completed final capture and NZ shipping address before fulfilment. Approval alone is never payment. The browser's return triggers capture; verified approval webhook provides a backup if the browser closes. Capture uses a stable idempotency ID and re-reads the PayPal order. A unique capture ID prevents matching multiple local orders. Test missing email, unsupported shipping, pending and declined payments. No customer details should be logged or committed. Only enable PULSE_ENABLED when its shipping and specifications are confirmed. Do not enable the software flags until actual client activation passes testing.
 https://developer.paypal.com/api/rest/integration/orders-api
 https://developer.paypal.com/api/orders/v2/
 https://developer.paypal.com/api/rest/webhooks/
@@ -42,8 +42,16 @@ https://developer.paypal.com/docs/api/webhooks/v1/
 ## Product images
 Upload the supplied screenshot as assets/kiwi-booth-cover.webp and the genuine board photo as assets/pulse-io-board.webp on this branch. Cards display the images when available and keep the typographic placeholder otherwise. Do not publish invented board electrical specifications. The screenshot's per-play price is distinct from the NZ$389 licence price.
 
-## 5. Free trial download
-Supply the actual installer, source code, build instructions and sample trial/full configuration (remove secrets). Review dependencies and signing requirements; publish a malware-scanned, versioned installer with a SHA-256 checksum through a GitHub release if its licence permits public distribution, or Cloudflare R2 if appropriate. Set TRIAL_URL to its HTTPS download URL and redeploy. No payment or email is required for trial download. Do not publish unrestricted paid configurations or signing keys. Confirm the installer limits successful prints to ten, not simply a user-editable INI/JSON field. Define what counts as a print, failed prints, reboot, reinstall and factory reset behavior.
+## 5. Publish the free trial download
+The supplied ZIP contains Kiwi-Booth-Setup/Kiwi-Booth-Setup-V1.4.6.exe. ZIP CRC passed; installer behavior and malware scanning have not been independently verified. Confirm the installer is safe and enforces the trial before public distribution.
+File: Kiwi-Booth-Setup.zip, 227149211 bytes (217 MiB rounded).
+SHA-256: 88afdce46de632ad77d967816a84176b2fee8ccfbcdcac24e1d9bdad80535f44
+1. Open https://github.com/ChristianParnell/Bigfun.co.nz/releases/new.
+2. Create tag kiwi-booth-v1.4.6-trial, target the approved main branch, title Kiwi-Booth v1.4.6 Free Trial.
+3. Attach the original Kiwi-Booth-Setup.zip as a release asset (not a repository file). Do not change the filename or contents. The GitHub Releases limit is 2 GiB per asset. Publish after testing the executable and confirming distribution rights.
+4. The shop has a direct HTML link to the published release asset. The button works without JavaScript, PayPal, the GitHub API or backend configuration. Verify the release asset remains public and intact before deployment.
+5. Verify the download from a private browser window without GitHub sign-in; compare its checksum, extract and install. Test the 10-print limit and ensure no paid configuration is bundled. The free trial and NZ$389 licence are separate.
+For a later trial version, update the release link in shop.html, file metadata, checksum and website copy.
 
 ## 6. Offline activation design
 This is a proposed protocol; keep KIWI_ENABLED=false and KIWI_CLIENT_VERIFIED=false until the real software implements and passes it.
@@ -78,4 +86,4 @@ Create separate Worker, D1 database, PayPal Live REST app and live webhooks. Cop
 https://developers.cloudflare.com/workers/configuration/routing/custom-domains/
 
 ## 10. Costs and remaining limitations
-Review PayPal NZ merchant fees at https://www.paypal.com/nz/webapps/mpp/merchant-fees, Cloudflare pricing and Resend pricing. This is a sandbox-ready code foundation, not a verified deployed shop. Actual merchant credentials, account setup, shipping/price decisions, image uploads and software source integration remain outstanding. Keep the software disabled until the real client is verified.
+Review PayPal NZ merchant fees at https://www.paypal.com/nz/webapps/mpp/merchant-fees, Cloudflare pricing and Resend pricing. This is a sandbox-ready code foundation, not a verified deployed shop. Actual merchant credentials, account setup, shipping decisions, image uploads and software source integration remain outstanding. Keep the software disabled until the real client is verified.
