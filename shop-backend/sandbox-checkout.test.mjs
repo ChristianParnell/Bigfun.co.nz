@@ -1,0 +1,8 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import worker from './worker.mjs';
+const base={MODE:'test',KIWI_SANDBOX_CHECKOUT:'true',KIWI_ENABLED:'false',KIWI_CLIENT_VERIFIED:'false',PULSE_ENABLED:'true',NZ_SHIPPING_CENTS:'1000',PAYPAL_CLIENT_ID:'test',PAYPAL_CLIENT_SECRET:'test',PAYPAL_WEBHOOK_ID:'test',PAYPAL_MERCHANT_ID:'test',RESEND_API_KEY:'test',EMAIL_FROM:'test@example.com',TEST_EMAIL:'test@example.com'};
+async function catalogue(env){return (await worker.fetch(new Request('https://example.com/api/catalogue'),env)).json();}
+test('sandbox preview available only in test, no actual licence issuer required',async()=>{const c=await catalogue(base);assert.equal(c.products.kiwi.available,true);assert.equal(c.products.kiwi.sandboxPreview,true);assert.equal(c.products.kiwi.amount,38900);assert.equal(c.products.kiwi.shipping,0);assert.equal(c.products.pulse.available,true);});
+test('live mode cannot use sandbox checkout, even with sandbox flag enabled',async()=>{const c=await catalogue({...base,MODE:'live',KIWI_ENABLED:'true'});assert.equal(c.products.kiwi.available,false);assert.equal(c.products.kiwi.sandboxPreview,undefined);});
+test('missing credentials or sandbox flag keeps preview unavailable',async()=>{assert.equal((await catalogue({...base,RESEND_API_KEY:''})).products.kiwi.available,false);assert.equal((await catalogue({...base,KIWI_SANDBOX_CHECKOUT:'false'})).products.kiwi.available,false);});

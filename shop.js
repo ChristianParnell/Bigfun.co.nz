@@ -34,6 +34,8 @@ async function load() {
     catalogue=await response.json();
     $('mode').hidden=catalogue.mode!=='test';
     $('mode').textContent='TEST SHOP — no real money is charged.';
+    $('kiwi-test-note').hidden=!(catalogue.mode==='test'&&catalogue.products.kiwi.sandboxPreview);
+    $('kiwi-buy').textContent=catalogue.mode==='test'&&catalogue.products.kiwi.sandboxPreview?'Test purchase with PayPal ↗':'Buy full licence with PayPal ↗';
     for (const key of ['pulse','kiwi']) {
       const product=catalogue.products[key];
       if(Number.isInteger(product.amount)) $(key+'-price').textContent=money(product.amount);
