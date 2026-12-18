@@ -42,8 +42,16 @@ https://developer.paypal.com/docs/api/webhooks/v1/
 ## Product images
 Upload the supplied screenshot as assets/kiwi-booth-cover.webp and the genuine board photo as assets/pulse-io-board.webp on this branch. Cards display the images when available and keep the typographic placeholder otherwise. Do not publish invented board electrical specifications. The screenshot's per-play price is distinct from the NZ$389 licence price.
 
-## 5. Free trial download
-Supply the actual installer, source code, build instructions and sample trial/full configuration (remove secrets). Review dependencies and signing requirements; publish a malware-scanned, versioned installer with a SHA-256 checksum through a GitHub release if its licence permits public distribution, or Cloudflare R2 if appropriate. Set TRIAL_URL to its HTTPS download URL and redeploy. No payment or email is required for trial download. Do not publish unrestricted paid configurations or signing keys. Confirm the installer limits successful prints to ten, not simply a user-editable INI/JSON field. Define what counts as a print, failed prints, reboot, reinstall and factory reset behavior.
+## 5. Publish the free trial download
+The supplied ZIP contains Kiwi-Booth-Setup/Kiwi-Booth-Setup-V1.4.6.exe. ZIP CRC passed; installer behavior and malware scanning have not been independently verified. Confirm the installer is safe and enforces the trial before public distribution.
+File: Kiwi-Booth-Setup.zip, 227149211 bytes (217 MiB rounded).
+SHA-256: 88afdce46de632ad77d967816a84176b2fee8ccfbcdcac24e1d9bdad80535f44
+1. Open https://github.com/ChristianParnell/Bigfun.co.nz/releases/new.
+2. Create tag kiwi-booth-v1.4.6-trial, target the approved main branch, title Kiwi-Booth v1.4.6 Free Trial.
+3. Attach the original Kiwi-Booth-Setup.zip as a release asset (not a repository file). Do not change the filename or contents. The GitHub Releases limit is 2 GiB per asset. Publish after testing the executable and confirming distribution rights.
+4. The shop independently checks the public release API for this tag and exact asset name, uploaded state, size and digest if supplied. The free download button appears when the asset is available. Checkout, PayPal and backend configuration are not needed.
+5. Verify the download from a private browser window without GitHub sign-in; compare its checksum, extract and install. Test the 10-print limit and ensure no paid configuration is bundled. The free trial and NZ$389 licence are separate.
+For a later trial version, update the tag, expected file metadata, checksum and website copy.
 
 ## 6. Offline activation design
 This is a proposed protocol; keep KIWI_ENABLED=false and KIWI_CLIENT_VERIFIED=false until the real software implements and passes it.
