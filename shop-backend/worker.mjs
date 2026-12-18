@@ -1,4 +1,4 @@
-import {signLicence} from './security.mjs';
+import {requestLicenceBundle,readLicenceBundle} from './licence-bundle.mjs';
 import {amountValue,validateOrder,completedCapture} from './paypal.mjs';
 const products={pulse:{label:'BFIO board',enabled:'PULSE_ENABLED'},kiwi:{label:'Kiwi-Booth software licence',enabled:'KIWI_ENABLED'}};
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -8,7 +8,7 @@ function cents(v){return /^\d{1,8}$/.test(String(v))?Number(v):null;}
 function price(e,k){return k==='kiwi'?38900:9500;}
 function shipping(e,k){return k==='kiwi'?0:cents(e.NZ_SHIPPING_CENTS);}
 function configured(e){return ['test','live'].includes(e.MODE)&&!!e.PAYPAL_CLIENT_ID&&!!e.PAYPAL_CLIENT_SECRET&&!!e.PAYPAL_WEBHOOK_ID&&!!e.PAYPAL_MERCHANT_ID&&!!e.RESEND_API_KEY&&!!e.EMAIL_FROM&&(e.MODE!=='test'||!!e.TEST_EMAIL);}
-function enabled(e,k){return !!products[k]&&configured(e)&&e[products[k].enabled]==='true'&&price(e,k)>0&&shipping(e,k)!==null&&(k==='pulse'||!!e.LICENCE_PRIVATE_JWK&&e.KIWI_CLIENT_VERIFIED==='true');}
+function enabled(e,k){return !!products[k]&&configured(e)&&e[products[k].enabled]==='true'&&price(e,k)>0&&shipping(e,k)!==null&&(k==='pulse'||!!e.KIWI_LICENCE_ISSUER&&e.KIWI_CLIENT_VERIFIED==='true');}
 async function auth(e){
  const r=await fetch(base(e)+'/v1/oauth2/token',{method:'POST',headers:{Authorization:'Basic '+btoa(e.PAYPAL_CLIENT_ID+':'+e.PAYPAL_CLIENT_SECRET),'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=client_credentials'});
  if(!r.ok)throw Error('PayPal authentication failed: '+r.status);return (await r.json()).access_token;
@@ -26,8 +26,7 @@ async function body(req,e){
 async function checkout(req,e){
  const data=await body(req,e);const k=data?.product;
  if(!Object.hasOwn(products,k)||!enabled(e,k))return err('Product unavailable',503);
- const device=k==='kiwi'?data.device:null;
- if(k==='kiwi'&&(typeof device!=='string'||!/^[a-f0-9]{64}$/.test(device)))return err('Enter a valid device request');
+ const device=null; // Legacy database column; no device code collected on the website.
  const id=crypto.randomUUID(),site=new URL(e.SITE_URL),amount=price(e,k),delivery=shipping(e,k);
  if(site.protocol!=='https:')throw Error('HTTPS site required');
  const money=n=>({currency_code:'NZD',value:amountValue(n)});
@@ -42,8 +41,9 @@ async function checkout(req,e){
 async function sendOrder(e,id){
  let order=await e.DB.prepare('SELECT * FROM paypal_orders WHERE id=?').bind(id).first();
  if(!order||order.status!=='paid'||order.email_sent_at)return;
+ if(order.product==='kiwi'&&(!e.KIWI_LICENCE_ISSUER||e.KIWI_CLIENT_VERIFIED!=='true'))throw Error('Kiwi-Booth fulfilment not verified');
  if(order.product==='kiwi'&&!order.licence_json){
- const licence=await signLicence(order,e.LICENCE_PRIVATE_JWK);
+ const licence=JSON.stringify(await requestLicenceBundle(e.KIWI_LICENCE_ISSUER,order));
  await e.DB.prepare('UPDATE paypal_orders SET licence_json=? WHERE id=? AND licence_json IS NULL').bind(licence,id).run();
  order=await e.DB.prepare('SELECT * FROM paypal_orders WHERE id=?').bind(id).first();
  }
@@ -52,8 +52,12 @@ async function sendOrder(e,id){
  const attempt=await e.DB.prepare("UPDATE paypal_orders SET email_attempt_at=COALESCE(email_attempt_at,CURRENT_TIMESTAMP) WHERE id=? AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours'))").bind(id).run();
  if(!attempt.meta.changes)return;
  const recipient=e.MODE==='test'?e.TEST_EMAIL:order.email;
- const body={from:e.EMAIL_FROM,to:[recipient],subject:(e.MODE==='test'?'TEST | ':'')+'BigFun order '+id,text:'Thank you for your BigFun purchase. Order: '+id+'\nProduct: '+order.product+'\nTotal paid: NZD '+(order.amount_total/100).toFixed(2)+'\n'+(order.product==='kiwi'?'Import the attached activation file in Kiwi-Booth.':'Your order is awaiting dispatch. Contact bob@bigfun.co.nz for assistance.')};
- if(order.product==='kiwi')body.attachments=[{filename:'kiwi-booth.licence.json',content:btoa(order.licence_json)}];
+ const body={from:e.EMAIL_FROM,to:[recipient],subject:(e.MODE==='test'?'TEST | ':'')+'BigFun order '+id,text:'Thank you for your BigFun purchase. Order: '+id+'\nProduct: '+order.product+'\nTotal paid: NZD '+(order.amount_total/100).toFixed(2)+'\n'+(order.product==='kiwi'?'Your full software licence is included below.':'Your order is awaiting dispatch. Contact bob@bigfun.co.nz for assistance.')};
+ if(order.product==='kiwi'){
+ const bundle=readLicenceBundle(JSON.parse(order.licence_json));
+ body.text+='\n\nYour activation key: '+bundle.activationKey+'\nOpen Kiwi-Booth and enter the key in its activation screen. Import the attached configuration file as directed by the application. No website activation is needed.';
+ body.attachments=[{filename:bundle.filename,content:bundle.contentBase64}];
+ }
  const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+e.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'bigfun-'+id},body:JSON.stringify(body)});
  if(!response.ok)throw Error('Email delivery request failed: '+response.status);
  const sent=await response.json();
@@ -68,6 +72,7 @@ async function reconcile(e,sid,captureApproved){
  let order=await paypal(e,'/v2/checkout/orders/'+sid);
  if(!validateOrder(order,row,e.PAYPAL_MERCHANT_ID))throw Error('Order verification mismatch');
  if(order.status==='APPROVED'&&captureApproved){
+   if(row.product==='kiwi'&&!enabled(e,'kiwi'))return 'pending';
    const unit=order.purchase_units[0];
    if(row.product==='pulse'&&unit.shipping?.address?.country_code!=='NZ')return 'unsupported_shipping';
    const email=order.payer?.email_address||order.payment_source?.paypal?.email_address;

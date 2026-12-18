@@ -45,12 +45,12 @@ async function load() {
     else status(Object.values(catalogue.products).some(p=>p.available)?'Choose a product to continue to secure PayPal Checkout.':'Paid purchases are not available yet. Download the free Kiwi-Booth trial below.');
   } catch { status('Paid checkout is not available yet. The free Kiwi-Booth trial is available below. Rental enquiries are unaffected.'); }
 }
-async function checkout(product,device) {
+async function checkout(product) {
   if(busy||!catalogue?.products[product]?.available) return;
   busy=true; $('pulse-buy').disabled=true; $('kiwi-buy').disabled=true;
   status('Opening secure checkout…');
   try {
-    const response=await fetch('/api/checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({product,device})});
+    const response=await fetch('/api/checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({product})});
     const data=await response.json();
     if(!response.ok) throw Error(data.error||'Checkout unavailable.');
     const url=new URL(data.url);
@@ -59,7 +59,7 @@ async function checkout(product,device) {
   } catch(e) { status(e.message||'Unable to open checkout. Please retry.'); }
   finally { busy=false; for(const key of ['pulse','kiwi']) $(key+'-buy').disabled=!catalogue.products[key].available; }
 }
-$('pulse-buy').addEventListener('click',()=>checkout('pulse',null));
-$('kiwi-form').addEventListener('submit',e=>{e.preventDefault();checkout('kiwi',e.target.elements.device.value.trim().toLowerCase());});
+$('pulse-buy').addEventListener('click',()=>checkout('pulse'));
+$('kiwi-buy').addEventListener('click',()=>checkout('kiwi'));
 window.addEventListener('pageshow',e=>{if(e.persisted)load();});
 load();
