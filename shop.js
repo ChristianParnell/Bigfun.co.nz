@@ -42,8 +42,8 @@ async function load() {
 
     if(result==='approved') await capture();
     else if(result==='cancelled') status('Checkout cancelled. You can return to the shop and try again.');
-    else status(Object.values(catalogue.products).some(p=>p.available)?'Choose a product to continue to secure PayPal Checkout.':'Shop preview. Purchases are not available yet.');
-  } catch { status('Shop is not configured or temporarily unavailable. Rental enquiries are unaffected.'); }
+    else status(Object.values(catalogue.products).some(p=>p.available)?'Choose a product to continue to secure PayPal Checkout.':'Paid purchases are not available yet. Download the free Kiwi-Booth trial below.');
+  } catch { status('Paid checkout is not available yet. The free Kiwi-Booth trial is available below. Rental enquiries are unaffected.'); }
 }
 async function checkout(product,device) {
   if(busy||!catalogue?.products[product]?.available) return;
@@ -63,26 +63,3 @@ $('pulse-buy').addEventListener('click',()=>checkout('pulse',null));
 $('kiwi-form').addEventListener('submit',e=>{e.preventDefault();checkout('kiwi',e.target.elements.device.value.trim().toLowerCase());});
 window.addEventListener('pageshow',e=>{if(e.persisted)load();});
 load();
-
-// Free trial is independent of checkout, including when the payment API is offline.
-async function loadTrial(){
- const tag='kiwi-booth-v1.4.6-trial';
- const name='Kiwi-Booth-Setup.zip';
- const expected='https://github.com/ChristianParnell/Bigfun.co.nz/releases/download/'+tag+'/'+name;
- const digest='sha256:88afdce46de632ad77d967816a84176b2fee8ccfbcdcac24e1d9bdad80535f44';
- try{
-   const response=await fetch('https://api.github.com/repos/ChristianParnell/Bigfun.co.nz/releases/tags/'+tag,{headers:{Accept:'application/vnd.github+json'}});
-   if(response.status===404){$('trial-note').textContent='Free trial coming soon.';return;}
-   if(!response.ok)throw Error('Release lookup failed');
-   const release=await response.json();
-   const asset=release.assets?.find(a=>a.name===name&&a.state==='uploaded'&&a.size===227149211&&(!a.digest||a.digest===digest)&&a.browser_download_url===expected);
-   if(release.draft||!asset){$('trial-note').textContent='Free trial coming soon.';return;}
-   $('trial').href=expected;
-   $('trial').hidden=false;
-   $('trial-note').textContent='Free 10-print trial. No payment or account required.';
- }catch{
-   $('trial-note').textContent='Download availability could not be checked. Visit our public software release page or try again.';
-   const link=document.createElement('a');link.href='https://github.com/ChristianParnell/Bigfun.co.nz/releases';link.className='text-link';link.textContent='View software releases ↗';$('trial-note').append(' ',link);
- }
-}
-loadTrial();

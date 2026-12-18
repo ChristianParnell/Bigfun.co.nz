@@ -49,9 +49,9 @@ SHA-256: 88afdce46de632ad77d967816a84176b2fee8ccfbcdcac24e1d9bdad80535f44
 1. Open https://github.com/ChristianParnell/Bigfun.co.nz/releases/new.
 2. Create tag kiwi-booth-v1.4.6-trial, target the approved main branch, title Kiwi-Booth v1.4.6 Free Trial.
 3. Attach the original Kiwi-Booth-Setup.zip as a release asset (not a repository file). Do not change the filename or contents. The GitHub Releases limit is 2 GiB per asset. Publish after testing the executable and confirming distribution rights.
-4. The shop independently checks the public release API for this tag and exact asset name, uploaded state, size and digest if supplied. The free download button appears when the asset is available. Checkout, PayPal and backend configuration are not needed.
+4. The shop has a direct HTML link to the published release asset. The button works without JavaScript, PayPal, the GitHub API or backend configuration. Verify the release asset remains public and intact before deployment.
 5. Verify the download from a private browser window without GitHub sign-in; compare its checksum, extract and install. Test the 10-print limit and ensure no paid configuration is bundled. The free trial and NZ$389 licence are separate.
-For a later trial version, update the tag, expected file metadata, checksum and website copy.
+For a later trial version, update the release link in shop.html, file metadata, checksum and website copy.
 
 ## 6. Offline activation design
 This is a proposed protocol; keep KIWI_ENABLED=false and KIWI_CLIENT_VERIFIED=false until the real software implements and passes it.
