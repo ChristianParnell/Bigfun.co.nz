@@ -1,9 +1,11 @@
-CREATE TABLE IF NOT EXISTS orders (
+CREATE TABLE IF NOT EXISTS paypal_orders (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL UNIQUE,
   product TEXT NOT NULL CHECK(product IN ('pulse','kiwi')),
   price_id TEXT NOT NULL,
   expected_amount INTEGER NOT NULL CHECK(expected_amount > 0),
+  shipping_amount INTEGER NOT NULL DEFAULT 0 CHECK(shipping_amount >= 0),
+  capture_id TEXT UNIQUE,
   device TEXT,
   mode TEXT NOT NULL CHECK(mode IN ('test','live')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','paid','expired','failed')),
@@ -19,4 +21,4 @@ CREATE TABLE IF NOT EXISTS orders (
   fulfilment TEXT NOT NULL DEFAULT 'unfulfilled' CHECK(fulfilment IN ('unfulfilled','shipped','digital')),
   tracking TEXT
 );
-CREATE INDEX IF NOT EXISTS orders_status ON orders(status, email_sent_at);
+CREATE INDEX IF NOT EXISTS paypal_orders_status ON paypal_orders(status, email_sent_at);

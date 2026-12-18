@@ -1,61 +1,55 @@
-import {signLicence,verifyStripe} from './security.mjs';
-const products={pulse:{price:'PULSE_PRICE_ID',enabled:'PULSE_ENABLED'},kiwi:{price:'KIWI_PRICE_ID',enabled:'KIWI_ENABLED'}};
+import {signLicence} from './security.mjs';
+import {amountValue,validateOrder,completedCapture} from './paypal.mjs';
+const products={pulse:{label:'Pulse I/O Board',enabled:'PULSE_ENABLED'},kiwi:{label:'Kiwi-Booth software licence',enabled:'KIWI_ENABLED'}};
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const err=(message,status=400)=>json({error:message},status);
-function configured(e){
- return ['test','live'].includes(e.MODE)&&new RegExp('^(sk|rk)_'+e.MODE+'_').test(e.STRIPE_SECRET_KEY||'')&&!!e.STRIPE_WEBHOOK_SECRET&&!!e.RESEND_API_KEY&&!!e.EMAIL_FROM&&(e.MODE!=='test'||!!e.TEST_EMAIL);
+function base(e){if(e.MODE==='test')return 'https://api-m.sandbox.paypal.com';if(e.MODE==='live')return 'https://api-m.paypal.com';throw Error('Invalid payment mode');}
+function cents(v){return /^\d{1,8}$/.test(String(v))?Number(v):null;}
+function price(e,k){return k==='kiwi'?38900:cents(e.PULSE_PRICE_CENTS);}
+function shipping(e,k){return k==='kiwi'?0:cents(e.NZ_SHIPPING_CENTS);}
+function configured(e){return ['test','live'].includes(e.MODE)&&!!e.PAYPAL_CLIENT_ID&&!!e.PAYPAL_CLIENT_SECRET&&!!e.PAYPAL_WEBHOOK_ID&&!!e.PAYPAL_MERCHANT_ID&&!!e.RESEND_API_KEY&&!!e.EMAIL_FROM&&(e.MODE!=='test'||!!e.TEST_EMAIL);}
+function enabled(e,k){return !!products[k]&&configured(e)&&e[products[k].enabled]==='true'&&price(e,k)>0&&shipping(e,k)!==null&&(k==='pulse'||!!e.LICENCE_PRIVATE_JWK&&e.KIWI_CLIENT_VERIFIED==='true');}
+async function auth(e){
+ const r=await fetch(base(e)+'/v1/oauth2/token',{method:'POST',headers:{Authorization:'Basic '+btoa(e.PAYPAL_CLIENT_ID+':'+e.PAYPAL_CLIENT_SECRET),'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=client_credentials'});
+ if(!r.ok)throw Error('PayPal authentication failed: '+r.status);return (await r.json()).access_token;
 }
-function enabled(e,k){
- const p=products[k];return !!p&&configured(e)&&e[p.enabled]==='true'&&/^price_/.test(e[p.price]||'')&&(k==='pulse'?/^shr_/.test(e.NZ_SHIPPING_RATE_ID||''):!!e.LICENCE_PRIVATE_JWK&&e.KIWI_CLIENT_VERIFIED==='true');
+async function paypal(e,path,body,key){
+ const token=await auth(e);
+ const r=await fetch(base(e)+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation',...(key?{'PayPal-Request-Id':key}:{})},body:body===undefined?undefined:JSON.stringify(body)});
+ if(!r.ok){const error=Error('PayPal request failed: '+r.status);error.status=r.status;throw error;}return r.json();
 }
-async function stripe(e,path,params){
- const r=await fetch('https://api.stripe.com/v1/'+path,{method:params?'POST':'GET',headers:{Authorization:'Bearer '+e.STRIPE_SECRET_KEY,'Stripe-Version':'2025-03-31.basil',...(params?{'Content-Type':'application/x-www-form-urlencoded'}:{})},body:params?new URLSearchParams(params):undefined});
- if(!r.ok)throw Error('Stripe request failed: '+r.status);return r.json();
-}
-async function price(e,k){
- if(!enabled(e,k))return null;
- const p=await stripe(e,'prices/'+encodeURIComponent(e[products[k].price]));
- if(!p.active||p.currency!=='nzd'||p.type!=='one_time'||p.livemode!==(e.MODE==='live')||!Number.isSafeInteger(p.unit_amount)||p.unit_amount<=0)throw Error('Invalid configured price');
- return p;
-}
-async function catalogue(e){
- const entries=await Promise.all(Object.keys(products).map(async k=>{try{const p=await price(e,k);return [k,{available:!!p,amount:p?.unit_amount??null}];}catch{return [k,{available:false,amount:null}];}}));
- return json({mode:e.MODE,products:Object.fromEntries(entries),trialUrl:e.TRIAL_URL||null});
+function catalogue(e){return json({mode:e.MODE,products:Object.fromEntries(Object.keys(products).map(k=>[k,{available:enabled(e,k),amount:price(e,k),shipping:shipping(e,k)}])),trialUrl:e.TRIAL_URL||null});}
+async function body(req,e){
+ if(req.headers.get('Origin')!==new URL(e.SITE_URL).origin||!req.headers.get('Content-Type')?.startsWith('application/json'))throw Error('Invalid origin or content type');
+ const raw=await req.text();if(raw.length>2048)throw Error('Request too large');return JSON.parse(raw);
 }
 async function checkout(req,e){
- if(req.headers.get('Origin')!==new URL(e.SITE_URL).origin)return err('Invalid origin',403);
- if(!req.headers.get('Content-Type')?.startsWith('application/json'))return err('Expected JSON',415);
- const raw=await req.text();if(raw.length>2048)return err('Request too large',413);
- let data;try{data=JSON.parse(raw);}catch{return err('Invalid JSON');}
- const k=data?.product;if(!Object.hasOwn(products,k)||!enabled(e,k))return err('Product unavailable',503);
+ const data=await body(req,e);const k=data?.product;
+ if(!Object.hasOwn(products,k)||!enabled(e,k))return err('Product unavailable',503);
  const device=k==='kiwi'?data.device:null;
  if(k==='kiwi'&&(typeof device!=='string'||!/^[a-f0-9]{64}$/.test(device)))return err('Enter a valid device request');
- const p=await price(e,k);if(!p)return err('Product unavailable',503);
- const id=crypto.randomUUID();const site=new URL(e.SITE_URL);
+ const id=crypto.randomUUID(),site=new URL(e.SITE_URL),amount=price(e,k),delivery=shipping(e,k);
  if(site.protocol!=='https:')throw Error('HTTPS site required');
- const success=new URL('/shop.html?checkout=complete',site).href;
- const cancel=new URL('/shop.html?checkout=cancelled',site).href;
- const fields={mode:'payment','line_items[0][price]':p.id,'line_items[0][quantity]':'1','payment_method_types[0]':'card',success_url:success,cancel_url:cancel,client_reference_id:id,'metadata[order_id]':id};
- if(k==='pulse'){
- const shipping=await stripe(e,'shipping_rates/'+encodeURIComponent(e.NZ_SHIPPING_RATE_ID));
- if(!shipping.active||shipping.type!=='fixed_amount'||shipping.fixed_amount.currency!=='nzd'||shipping.livemode!==(e.MODE==='live'))throw Error('Invalid shipping rate');
- fields['shipping_address_collection[allowed_countries][0]']='NZ';fields['shipping_options[0][shipping_rate]']=shipping.id;
- }
- const s=await stripe(e,'checkout/sessions',fields);
- await e.DB.prepare('INSERT INTO orders(id,session_id,product,price_id,expected_amount,device,mode) VALUES(?,?,?,?,?,?,?)').bind(id,s.id,k,p.id,p.unit_amount,device,e.MODE).run();
- return json({url:s.url});
+ const money=n=>({currency_code:'NZD',value:amountValue(n)});
+ const request={intent:'CAPTURE',purchase_units:[{reference_id:id,custom_id:id,description:products[k].label,amount:{...money(amount+delivery),breakdown:{item_total:money(amount),shipping:money(delivery)}},items:[{name:products[k].label,unit_amount:money(amount),quantity:'1',category:k==='pulse'?'PHYSICAL_GOODS':'DIGITAL_GOODS'}]}],payment_source:{paypal:{experience_context:{brand_name:'BigFun',user_action:'PAY_NOW',shipping_preference:k==='pulse'?'GET_FROM_FILE':'NO_SHIPPING',return_url:new URL('/shop.html?checkout=approved',site).href,cancel_url:new URL('/shop.html?checkout=cancelled',site).href}}}};
+ const order=await paypal(e,'/v2/checkout/orders',request,id);
+ const approval=order.links?.find(l=>['payer-action','approve'].includes(l.rel))?.href;
+ if(!approval||!order.id)throw Error('Missing approval URL');
+ const u=new URL(approval);if(u.protocol!=='https:'||!['www.paypal.com','www.sandbox.paypal.com'].includes(u.hostname))throw Error('Unexpected approval URL');
+ await e.DB.prepare('INSERT INTO paypal_orders(id,session_id,product,price_id,expected_amount,shipping_amount,device,mode) VALUES(?,?,?,?,?,?,?,?)').bind(id,order.id,k,'paypal-'+k,amount,delivery,device,e.MODE).run();
+ return json({url:approval});
 }
 async function sendOrder(e,id){
- let order=await e.DB.prepare('SELECT * FROM orders WHERE id=?').bind(id).first();
+ let order=await e.DB.prepare('SELECT * FROM paypal_orders WHERE id=?').bind(id).first();
  if(!order||order.status!=='paid'||order.email_sent_at)return;
  if(order.product==='kiwi'&&!order.licence_json){
  const licence=await signLicence(order,e.LICENCE_PRIVATE_JWK);
- await e.DB.prepare('UPDATE orders SET licence_json=? WHERE id=? AND licence_json IS NULL').bind(licence,id).run();
- order=await e.DB.prepare('SELECT * FROM orders WHERE id=?').bind(id).first();
+ await e.DB.prepare('UPDATE paypal_orders SET licence_json=? WHERE id=? AND licence_json IS NULL').bind(licence,id).run();
+ order=await e.DB.prepare('SELECT * FROM paypal_orders WHERE id=?').bind(id).first();
  }
  // Persist the first attempt; Resend's idempotency key deduplicates concurrent sends and crash retries.
  // Stop automatic retries before Resend's 24-hour idempotency window expires; investigate manually.
- const attempt=await e.DB.prepare("UPDATE orders SET email_attempt_at=COALESCE(email_attempt_at,CURRENT_TIMESTAMP) WHERE id=? AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours'))").bind(id).run();
+ const attempt=await e.DB.prepare("UPDATE paypal_orders SET email_attempt_at=COALESCE(email_attempt_at,CURRENT_TIMESTAMP) WHERE id=? AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours'))").bind(id).run();
  if(!attempt.meta.changes)return;
  const recipient=e.MODE==='test'?e.TEST_EMAIL:order.email;
  const body={from:e.EMAIL_FROM,to:[recipient],subject:(e.MODE==='test'?'TEST | ':'')+'BigFun order '+id,text:'Thank you for your BigFun purchase. Order: '+id+'\nProduct: '+order.product+'\nTotal paid: NZD '+(order.amount_total/100).toFixed(2)+'\n'+(order.product==='kiwi'?'Import the attached activation file in Kiwi-Booth.':'Your order is awaiting dispatch. Contact bob@bigfun.co.nz for assistance.')};
@@ -63,44 +57,65 @@ async function sendOrder(e,id){
  const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+e.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'bigfun-'+id},body:JSON.stringify(body)});
  if(!response.ok)throw Error('Email delivery request failed: '+response.status);
  const sent=await response.json();
- await e.DB.prepare("UPDATE orders SET email_id=?,email_sent_at=CURRENT_TIMESTAMP,fulfilment=CASE WHEN product='kiwi' THEN 'digital' ELSE fulfilment END WHERE id=? AND email_sent_at IS NULL").bind(sent.id,id).run();
+ await e.DB.prepare("UPDATE paypal_orders SET email_id=?,email_sent_at=CURRENT_TIMESTAMP,fulfilment=CASE WHEN product='kiwi' THEN 'digital' ELSE fulfilment END WHERE id=? AND email_sent_at IS NULL").bind(sent.id,id).run();
+}
+
+async function reconcile(e,sid,captureApproved){
+ if(typeof sid!=='string'||!/^[A-Z0-9]{5,40}$/.test(sid))return 'unknown';
+ const row=await e.DB.prepare('SELECT * FROM paypal_orders WHERE session_id=?').bind(sid).first();
+ if(!row||row.mode!==e.MODE)return 'unknown';
+ if(row.status==='paid'){await sendOrder(e,row.id);return 'paid';}
+ let order=await paypal(e,'/v2/checkout/orders/'+sid);
+ if(!validateOrder(order,row,e.PAYPAL_MERCHANT_ID))throw Error('Order verification mismatch');
+ if(order.status==='APPROVED'&&captureApproved){
+   const unit=order.purchase_units[0];
+   if(row.product==='pulse'&&unit.shipping?.address?.country_code!=='NZ')return 'unsupported_shipping';
+   const email=order.payer?.email_address||order.payment_source?.paypal?.email_address;
+   if(!email)return 'missing_email';
+   try{await paypal(e,'/v2/checkout/orders/'+sid+'/capture',{},row.id+'-capture');}catch(error){if(error.status!==422&&error.status!==409)throw error;}
+   order=await paypal(e,'/v2/checkout/orders/'+sid);
+   if(!validateOrder(order,row,e.PAYPAL_MERCHANT_ID))throw Error('Captured order mismatch');
+ }
+ const capture=completedCapture(order,row);
+ if(!capture){
+   const captures=order.purchase_units[0].payments?.captures||[];
+   if(captures.some(c=>['DECLINED','FAILED','DENIED'].includes(c.status))||order.status==='VOIDED'){
+     await e.DB.prepare("UPDATE paypal_orders SET status='failed' WHERE id=? AND status='pending'").bind(row.id).run();return 'failed';
+   }
+   return 'pending';
+ }
+ const unit=order.purchase_units[0],email=order.payer?.email_address||order.payment_source?.paypal?.email_address;
+ const shipping=unit.shipping||null;
+ if(!email||row.product==='pulse'&&shipping?.address?.country_code!=='NZ')throw Error('Missing verified customer details');
+ await e.DB.prepare("UPDATE paypal_orders SET status='paid',paid_at=CURRENT_TIMESTAMP,email=?,amount_total=?,shipping_json=?,capture_id=? WHERE id=? AND status!='paid'").bind(email,row.expected_amount+row.shipping_amount,shipping?JSON.stringify(shipping):null,capture.id,row.id).run();
+ await sendOrder(e,row.id);return 'paid';
 }
 async function webhook(req,e){
  const raw=await req.text();if(raw.length>1024*1024)return err('Too large',413);
- if(!await verifyStripe(raw,req.headers.get('Stripe-Signature'),e.STRIPE_WEBHOOK_SECRET))return err('Invalid signature',400);
- const event=JSON.parse(raw);
- if(event.livemode!==(e.MODE==='live'))return err('Wrong mode',400);
- if(!['checkout.session.completed','checkout.session.async_payment_succeeded','checkout.session.async_payment_failed','checkout.session.expired'].includes(event.type))return json({received:true});
- const sid=event.data.object.id;
- const order=await e.DB.prepare('SELECT * FROM orders WHERE session_id=?').bind(sid).first();
- if(!order)return json({received:true});
- const s=await stripe(e,'checkout/sessions/'+encodeURIComponent(sid));
- if(s.livemode!==(e.MODE==='live')||s.mode!=='payment'||s.client_reference_id!==order.id||s.metadata?.order_id!==order.id||s.currency!=='nzd'||order.mode!==e.MODE)throw Error('Checkout verification mismatch');
- if(s.payment_status!=='paid'){
- if(event.type==='checkout.session.expired'||event.type==='checkout.session.async_payment_failed')await e.DB.prepare("UPDATE orders SET status=? WHERE id=? AND status='pending'").bind(event.type.endsWith('expired')?'expired':'failed',order.id).run();
- return json({received:true});
- }
- const lines=await stripe(e,'checkout/sessions/'+encodeURIComponent(sid)+'/line_items?limit=2');
- if(lines.has_more||lines.data.length!==1||lines.data[0].price.id!==order.price_id||lines.data[0].quantity!==1||s.amount_subtotal!==order.expected_amount||s.amount_total<order.expected_amount)throw Error('Order amount mismatch');
- const email=s.customer_details?.email;
- const shipping=s.collected_information?.shipping_details??s.shipping_details??null;
- if(!email||order.product==='pulse'&&!shipping?.address)throw Error('Missing customer details');
- await e.DB.prepare("UPDATE orders SET status='paid',paid_at=CURRENT_TIMESTAMP,email=?,amount_total=?,shipping_json=? WHERE id=? AND status!='paid'").bind(email,s.amount_total,shipping?JSON.stringify(shipping):null,order.id).run();
- await sendOrder(e,order.id);
+ let event;try{event=JSON.parse(raw);}catch{return err('Invalid JSON');}
+ const headers=req.headers;
+ const proof={auth_algo:headers.get('PAYPAL-AUTH-ALGO'),cert_url:headers.get('PAYPAL-CERT-URL'),transmission_id:headers.get('PAYPAL-TRANSMISSION-ID'),transmission_sig:headers.get('PAYPAL-TRANSMISSION-SIG'),transmission_time:headers.get('PAYPAL-TRANSMISSION-TIME'),webhook_id:e.PAYPAL_WEBHOOK_ID,webhook_event:event};
+ if(Object.values(proof).some(v=>!v))return err('Missing verification fields',400);
+ const result=await paypal(e,'/v1/notifications/verify-webhook-signature',proof);
+ if(result.verification_status!=='SUCCESS')return err('Invalid signature',400);
+ const type=event.event_type;
+ if(type==='CHECKOUT.ORDER.APPROVED')await reconcile(e,event.resource?.id,true);
+ else if(['PAYMENT.CAPTURE.COMPLETED','PAYMENT.CAPTURE.PENDING','PAYMENT.CAPTURE.DENIED','PAYMENT.CAPTURE.DECLINED'].includes(type))await reconcile(e,event.resource?.supplementary_data?.related_ids?.order_id,false);
  return json({received:true});
 }
 export default {
  async fetch(req,e){
  const url=new URL(req.url);
  try{
- if(url.pathname==='/api/catalogue'&&req.method==='GET')return await catalogue(e);
+ if(url.pathname==='/api/catalogue'&&req.method==='GET')return catalogue(e);
  if(url.pathname==='/api/checkout'&&req.method==='POST')return await checkout(req,e);
+ if(url.pathname==='/api/capture'&&req.method==='POST'){const data=await body(req,e);return json({status:await reconcile(e,data?.token,true)});}
  if(url.pathname==='/api/webhook'&&req.method==='POST')return await webhook(req,e);
  if(url.pathname.startsWith('/api/'))return err('Not found',404);
  return e.ASSETS.fetch(req);
  }catch(error){console.error('Shop operation failed:',error.message);return err('Shop operation temporarily unavailable',503);}
  },
  async scheduled(_event,e,ctx){
- ctx.waitUntil((async()=>{const rows=await e.DB.prepare("SELECT id FROM orders WHERE status='paid' AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours')) LIMIT 25").all();for(const row of rows.results){try{await sendOrder(e,row.id);}catch{console.error('Order email retry failed',row.id);}}})());
+ ctx.waitUntil((async()=>{const rows=await e.DB.prepare("SELECT id FROM paypal_orders WHERE status='paid' AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours')) LIMIT 25").all();for(const row of rows.results){try{await sendOrder(e,row.id);}catch{console.error('Order email retry failed',row.id);}}})());
  }
 };
