@@ -1,4 +1,4 @@
-name = "bigfun-shop-test"
+name = "bigfun-co-nz"
 main = "worker.mjs"
 compatibility_date = "2025-04-01"
 workers_dev = true
@@ -7,8 +7,8 @@ directory = "./dist"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
 [vars]
-MODE = "test"
-SITE_URL = "https://replace-with-your-test-worker.workers.dev"
+MODE = "live"
+SITE_URL = "https://bigfun-co-nz.kiwibooth-nz.workers.dev"
 PULSE_ENABLED = "false"
 KIWI_ENABLED = "false"
 KIWI_CLIENT_VERIFIED = "false"
@@ -22,8 +22,8 @@ EMAIL_FROM = ""
 TEST_EMAIL = ""
 [[d1_databases]]
 binding = "DB"
-database_name = "bigfun-orders-test"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_name = "bigfun-orders"
+database_id = "e16e1a36-6150-4dac-bb82-ebb0b4ffcf15"
 
 [triggers]
 crons = ["*/10 * * * *"]
