@@ -6,7 +6,7 @@ keep_vars = true
 [assets]
 directory = "./dist"
 binding = "ASSETS"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/download-trial.html", "/download-trial"]
 [vars]
 MODE = "test"
 SITE_URL = "https://bigfun-co-nz.kiwibooth-nz.workers.dev"

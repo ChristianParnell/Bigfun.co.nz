@@ -1,4 +1,5 @@
 import {requestLicenceBundle,readLicenceBundle} from './licence-bundle.mjs';
+import {downloadTrial} from './trial-download.mjs';
 import {amountValue,validateOrder,completedCapture} from './paypal.mjs';
 const products={pulse:{label:'BFIO board',enabled:'PULSE_ENABLED'},kiwi:{label:'Kiwi-Booth software licence',enabled:'KIWI_ENABLED'}};
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -20,7 +21,7 @@ async function paypal(e,path,body,key){
  const r=await fetch(base(e)+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation',...(key?{'PayPal-Request-Id':key}:{})},body:body===undefined?undefined:JSON.stringify(body)});
  if(!r.ok){const error=Error('PayPal request failed: '+r.status);error.status=r.status;throw error;}return r.json();
 }
-function catalogue(e){return json({mode:e.MODE,products:Object.fromEntries(Object.keys(products).map(k=>[k,{available:enabled(e,k),amount:price(e,k),shipping:shipping(e,k),...(k==='kiwi'&&sandboxKiwi(e)?{sandboxPreview:true}:{})}])),trialUrl:e.TRIAL_URL||null});}
+function catalogue(e){return json({mode:e.MODE,products:Object.fromEntries(Object.keys(products).map(k=>[k,{available:enabled(e,k),amount:price(e,k),shipping:shipping(e,k),...(k==='kiwi'&&sandboxKiwi(e)?{sandboxPreview:true}:{})}])),trialUrl:'/download-trial.html'});}
 async function body(req,e){
  if(req.headers.get('Origin')!==new URL(e.SITE_URL).origin||!req.headers.get('Content-Type')?.startsWith('application/json'))throw Error('Invalid origin or content type');
  const raw=await req.text();if(raw.length>2048)throw Error('Request too large');return JSON.parse(raw);
@@ -118,6 +119,7 @@ export default {
  async fetch(req,e){
  const url=new URL(req.url);
  try{
+ if(['/download-trial.html','/download-trial','/api/download/trial'].includes(url.pathname))return await downloadTrial(req);
  if(url.pathname==='/api/catalogue'&&req.method==='GET')return catalogue(e);
  if(url.pathname==='/api/checkout'&&req.method==='POST')return await checkout(req,e);
  if(url.pathname==='/api/capture'&&req.method==='POST'){const data=await body(req,e);return json({status:await reconcile(e,data?.token,true)});}
