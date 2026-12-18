@@ -39,14 +39,11 @@ async function load() {
       if(Number.isInteger(product.amount)) $(key+'-price').textContent=money(product.amount);
       $(key+'-buy').disabled=!product.available;
     }
-    if(catalogue.trialUrl) {
-      const url=new URL(catalogue.trialUrl);
-      if(url.protocol==='https:') { $('trial').href=url.href; $('trial').hidden=false; $('trial-note').textContent='Free download. No payment required.'; }
-    }
+
     if(result==='approved') await capture();
     else if(result==='cancelled') status('Checkout cancelled. You can return to the shop and try again.');
-    else status(Object.values(catalogue.products).some(p=>p.available)?'Choose a product to continue to secure PayPal Checkout.':'Shop preview. Purchases are not available yet.');
-  } catch { status('Shop is not configured or temporarily unavailable. Rental enquiries are unaffected.'); }
+    else status(Object.values(catalogue.products).some(p=>p.available)?'Choose a product to continue to secure PayPal Checkout.':'Paid purchases are not available yet. Download the free Kiwi-Booth trial below.');
+  } catch { status('Paid checkout is not available yet. The free Kiwi-Booth trial is available below. Rental enquiries are unaffected.'); }
 }
 async function checkout(product,device) {
   if(busy||!catalogue?.products[product]?.available) return;
