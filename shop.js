@@ -11,6 +11,22 @@ const money = cents => new Intl.NumberFormat('en-NZ',{style:'currency',currency:
 let catalogue;
 let busy=false;
 const result = new URLSearchParams(location.search).get('checkout');
+async function capture(){
+ const token=new URLSearchParams(location.search).get('token');
+ if(!token){status('Missing PayPal order reference. Contact BigFun if you paid.');return;}
+ status('Verifying your PayPal payment…');
+ try{
+ const r=await fetch('/api/capture',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+ const data=await r.json();if(!r.ok)throw Error();
+ const messages={paid:'Payment verified. Check your email for confirmation.',pending:'Payment is pending. We will email you once it is confirmed.',failed:'Payment was not completed. Contact BigFun or try again.',unsupported_shipping:'Only New Zealand shipping is supported. Your order has not been captured by this request.',missing_email:'PayPal did not provide your email. Contact BigFun before trying again.',unknown:'Order not found. Contact BigFun if you paid.'};
+ status(messages[data.status]||'Payment status unavailable. Contact BigFun if you paid.');
+ if(data.status==='paid')history.replaceState(null,'',location.pathname);
+ }catch{status('We could not confirm payment yet. Do not pay again until you check your PayPal account or contact BigFun.');}
+}
+for(const img of document.querySelectorAll('.shop-cover')){
+ const show=()=>{if(img.naturalWidth){img.hidden=false;img.parentElement.classList.add('has-cover');}};
+ img.addEventListener('load',show);if(img.complete)show();
+}
 async function load() {
   try {
     const response = await fetch('/api/catalogue',{cache:'no-store'});
@@ -27,9 +43,9 @@ async function load() {
       const url=new URL(catalogue.trialUrl);
       if(url.protocol==='https:') { $('trial').href=url.href; $('trial').hidden=false; $('trial-note').textContent='Free download. No payment required.'; }
     }
-    if(result==='complete') status('Checkout returned. We will email you after Stripe verifies payment. This page alone does not confirm payment.');
+    if(result==='approved') await capture();
     else if(result==='cancelled') status('Checkout cancelled. You can return to the shop and try again.');
-    else status(Object.values(catalogue.products).some(p=>p.available)?'Choose a product to continue to secure Stripe Checkout.':'Shop preview. Purchases are not available yet.');
+    else status(Object.values(catalogue.products).some(p=>p.available)?'Choose a product to continue to secure PayPal Checkout.':'Shop preview. Purchases are not available yet.');
   } catch { status('Shop is not configured or temporarily unavailable. Rental enquiries are unaffected.'); }
 }
 async function checkout(product,device) {
@@ -41,7 +57,7 @@ async function checkout(product,device) {
     const data=await response.json();
     if(!response.ok) throw Error(data.error||'Checkout unavailable.');
     const url=new URL(data.url);
-    if(url.protocol!=='https:'||url.hostname!=='checkout.stripe.com') throw Error('Invalid checkout URL.');
+    if(url.protocol!=='https:'||!['www.paypal.com','www.sandbox.paypal.com'].includes(url.hostname)) throw Error('Invalid checkout URL.');
     location.assign(url.href);
   } catch(e) { status(e.message||'Unable to open checkout. Please retry.'); }
   finally { busy=false; for(const key of ['pulse','kiwi']) $(key+'-buy').disabled=!catalogue.products[key].available; }
