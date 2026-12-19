@@ -22,3 +22,11 @@ CREATE TABLE IF NOT EXISTS paypal_orders (
   tracking TEXT
 );
 CREATE INDEX IF NOT EXISTS paypal_orders_status ON paypal_orders(status, email_sent_at);
+
+CREATE TABLE IF NOT EXISTS shop_order_contacts (
+ order_id TEXT PRIMARY KEY REFERENCES paypal_orders(id),
+ details_json TEXT NOT NULL,
+ company_email_attempt_at TEXT,
+ company_email_sent_at TEXT,
+ company_email_id TEXT
+);

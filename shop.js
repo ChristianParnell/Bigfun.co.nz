@@ -10,6 +10,8 @@ const status = message => { $('shop-status').textContent = message; };
 const money = cents => new Intl.NumberFormat('en-NZ',{style:'currency',currency:'NZD'}).format(cents/100)+' NZD';
 let catalogue;
 let busy=false;
+let selectedProduct=null;
+const productNames={pulse:'BFIO I/O board',kiwi:'Kiwi-Booth software'};
 const result = new URLSearchParams(location.search).get('checkout');
 async function capture(){
  const token=new URLSearchParams(location.search).get('token');
@@ -43,26 +45,67 @@ async function load() {
       $(key+'-buy').disabled=!product.available;
     }
 
+    if(selectedProduct) renderSummary();
     if(result==='approved') await capture();
     else if(result==='cancelled') status('Checkout cancelled. You can return to the shop and try again.');
     else status(Object.values(catalogue.products).some(p=>p.available)?'Choose a product to continue to secure PayPal Checkout.':'Paid purchases are not available yet. Download the free Kiwi-Booth trial below.');
   } catch { status('Paid checkout is not available yet. The free Kiwi-Booth trial is available below. Rental enquiries are unaffected.'); }
 }
-async function checkout(product) {
-  if(busy||!catalogue?.products[product]?.available) return;
-  busy=true; $('pulse-buy').disabled=true; $('kiwi-buy').disabled=true;
-  status('Opening secure checkout…');
-  try {
-    const response=await fetch('/api/checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({product})});
-    const data=await response.json();
-    if(!response.ok) throw Error(data.error||'Checkout unavailable.');
-    const url=new URL(data.url);
-    if(url.protocol!=='https:'||!['www.paypal.com','www.sandbox.paypal.com'].includes(url.hostname)) throw Error('Invalid checkout URL.');
-    location.assign(url.href);
-  } catch(e) { status(e.message||'Unable to open checkout. Please retry.'); }
-  finally { busy=false; for(const key of ['pulse','kiwi']) $(key+'-buy').disabled=!catalogue.products[key].available; }
+function renderSummary(){
+ const p=catalogue?.products[selectedProduct];if(!p)return;
+ $('summary-product').textContent=productNames[selectedProduct];
+ $('summary-price').textContent=money(p.amount);
+ $('summary-shipping').textContent=p.shipping?money(p.shipping):'No shipping charge';
+ $('summary-total').textContent=money(p.amount+(p.shipping||0));
+ $('checkout-mode-note').textContent=catalogue.mode==='test'?'Sandbox test only. No real money is charged. Customer emails go to the configured test inbox; no goods will be dispatched.':'A one-time payment. No subscription.';
+ $('checkout-submit').disabled=busy||!p.available;
 }
-$('pulse-buy').addEventListener('click',()=>checkout('pulse'));
-$('kiwi-buy').addEventListener('click',()=>checkout('kiwi'));
+function openCheckout(product){
+ if(busy||!catalogue?.products[product]?.available)return;
+ selectedProduct=product;
+ $('checkout-title').textContent=productNames[product]+' checkout';
+ $('delivery-fields').hidden=product!=='pulse';
+ $('delivery-fields').disabled=product!=='pulse';
+ $('checkout-panel').hidden=false;
+ $('details-confirm').checked=false;
+ $('checkout-error').textContent='';
+ renderSummary();
+ $('checkout-panel').scrollIntoView({behavior:'smooth',block:'start'});
+ $('checkout-title').focus({preventScroll:true});
+}
+function closeCheckout(){
+ if(busy)return;
+ const previous=selectedProduct;
+ $('checkout-panel').hidden=true;selectedProduct=null;
+ $('checkout-error').textContent='';
+ if(previous)$(previous+'-buy').focus();
+}
+function checkEmails(){
+ const a=$('contact-email').value.trim(),b=$('contact-confirm').value.trim();
+ const normalize=v=>{const i=v.lastIndexOf('@');return v.slice(0,i+1)+v.slice(i+1).toLowerCase();};
+ $('contact-confirm').setCustomValidity(a&&b&&normalize(a)!==normalize(b)?'Your email addresses must match.':'');
+}
+for(const id of ['contact-email','contact-confirm'])$(id).addEventListener('input',checkEmails);
+$('checkout-close').addEventListener('click',closeCheckout);
+$('checkout-form').addEventListener('submit',e=>{e.preventDefault();checkEmails();if(e.target.reportValidity())checkout(selectedProduct);});
+async function checkout(product){
+ if(busy||!catalogue?.products[product]?.available)return;
+ const value=id=>$(id).value.trim();
+ const contact={name:value('contact-name'),phone:value('contact-phone'),email:value('contact-email'),confirmEmail:value('contact-confirm')};
+ if(product==='pulse')contact.delivery={address1:value('delivery-address1'),address2:value('delivery-address2'),suburb:value('delivery-suburb'),city:value('delivery-city'),region:value('delivery-region'),postcode:value('delivery-postcode'),country:'NZ',instructions:value('delivery-instructions')};
+ busy=true;$('pulse-buy').disabled=true;$('kiwi-buy').disabled=true;$('checkout-close').disabled=true;$('checkout-submit').disabled=true;
+ $('checkout-error').textContent='Opening secure PayPal checkout…';
+ try{
+   const response=await fetch('/api/checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({product,contact})});
+   const data=await response.json();
+   if(!response.ok)throw Error(data.error||'Checkout unavailable.');
+   const url=new URL(data.url);
+   if(url.protocol!=='https:'||!['www.paypal.com','www.sandbox.paypal.com'].includes(url.hostname))throw Error('Invalid checkout URL.');
+   location.assign(url.href);
+ }catch(e){$('checkout-error').textContent=e.message||'Unable to open checkout. Please retry.';}
+ finally{busy=false;$('checkout-close').disabled=false;for(const key of ['pulse','kiwi'])$(key+'-buy').disabled=!catalogue.products[key].available;renderSummary();}
+}
+$('pulse-buy').addEventListener('click',()=>openCheckout('pulse'));
+$('kiwi-buy').addEventListener('click',()=>openCheckout('kiwi'));
 window.addEventListener('pageshow',e=>{if(e.persisted)load();});
 load();

@@ -1,5 +1,7 @@
 import {requestLicenceBundle,readLicenceBundle} from './licence-bundle.mjs';
 import {trialReady,trialOrder,issueTrial,readTrialBundle} from './trial-email-test.mjs';
+import {validateContact,paypalShipping,deliveryText,customerRecipient} from './order-contact.mjs';
+import {ensureContacts,getContact,sendCompanyOrder} from './order-contact-db.mjs';
 import {downloadTrial} from './trial-download.mjs';
 import {amountValue,validateOrder,completedCapture} from './paypal.mjs';
 const products={pulse:{label:'BFIO board',enabled:'PULSE_ENABLED'},kiwi:{label:'Kiwi-Booth software licence',enabled:'KIWI_ENABLED'}};
@@ -25,24 +27,31 @@ async function paypal(e,path,body,key){
 function catalogue(e){return json({mode:e.MODE,products:Object.fromEntries(Object.keys(products).map(k=>[k,{available:enabled(e,k),amount:price(e,k),shipping:shipping(e,k),...(k==='kiwi'&&sandboxKiwi(e)?{sandboxPreview:true,trialEmailTest:trialReady(e)}:{})}])),trialUrl:'/download-trial.html'});}
 async function body(req,e){
  if(req.headers.get('Origin')!==new URL(e.SITE_URL).origin||!req.headers.get('Content-Type')?.startsWith('application/json'))throw Error('Invalid origin or content type');
- const raw=await req.text();if(raw.length>2048)throw Error('Request too large');return JSON.parse(raw);
+ const raw=await req.text();if(raw.length>8192)throw Error('Request too large');return JSON.parse(raw);
 }
 async function checkout(req,e){
  const data=await body(req,e);const k=data?.product;
  if(!Object.hasOwn(products,k)||!enabled(e,k))return err('Product unavailable',503);
+ const {contact,error}=validateContact(data.contact,k);
+ if(error)return err(error);
+ await ensureContacts(e.DB);
  const device=null; // Legacy database column; no device code collected on the website.
  const id=crypto.randomUUID(),site=new URL(e.SITE_URL),amount=price(e,k),delivery=shipping(e,k);
  if(site.protocol!=='https:')throw Error('HTTPS site required');
  const money=n=>({currency_code:'NZD',value:amountValue(n)});
- const request={intent:'CAPTURE',purchase_units:[{reference_id:id,custom_id:id,description:products[k].label,amount:{...money(amount+delivery),breakdown:{item_total:money(amount),shipping:money(delivery)}},items:[{name:products[k].label,unit_amount:money(amount),quantity:'1',category:k==='pulse'?'PHYSICAL_GOODS':'DIGITAL_GOODS'}]}],payment_source:{paypal:{experience_context:{brand_name:'BigFun',user_action:'PAY_NOW',shipping_preference:k==='pulse'?'GET_FROM_FILE':'NO_SHIPPING',return_url:new URL('/shop.html?checkout=approved',site).href,cancel_url:new URL('/shop.html?checkout=cancelled',site).href}}}};
+ const request={intent:'CAPTURE',purchase_units:[{reference_id:id,custom_id:id,description:products[k].label,amount:{...money(amount+delivery),breakdown:{item_total:money(amount),shipping:money(delivery)}},items:[{name:products[k].label,unit_amount:money(amount),quantity:'1',category:k==='pulse'?'PHYSICAL_GOODS':'DIGITAL_GOODS'}]}],payment_source:{paypal:{experience_context:{brand_name:'BigFun',user_action:'PAY_NOW',shipping_preference:k==='pulse'?'SET_PROVIDED_ADDRESS':'NO_SHIPPING',return_url:new URL('/shop.html?checkout=approved',site).href,cancel_url:new URL('/shop.html?checkout=cancelled',site).href}}}};
+ if(k==='pulse')request.purchase_units[0].shipping=paypalShipping(contact);
  const order=await paypal(e,'/v2/checkout/orders',request,id);
  const approval=order.links?.find(l=>['payer-action','approve'].includes(l.rel))?.href;
  if(!approval||!order.id)throw Error('Missing approval URL');
  const u=new URL(approval);if(u.protocol!=='https:'||!['www.paypal.com','www.sandbox.paypal.com'].includes(u.hostname))throw Error('Unexpected approval URL');
- await e.DB.prepare('INSERT INTO paypal_orders(id,session_id,product,price_id,expected_amount,shipping_amount,device,mode) VALUES(?,?,?,?,?,?,?,?)').bind(id,order.id,k,k==='kiwi'&&sandboxKiwi(e)?(trialReady(e)?'paypal-kiwi-sandbox-trial':'paypal-kiwi-sandbox-preview'):'paypal-'+k,amount,delivery,device,e.MODE).run();
+ await e.DB.batch([
+ e.DB.prepare('INSERT INTO paypal_orders(id,session_id,product,price_id,expected_amount,shipping_amount,device,mode,email) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,order.id,k,k==='kiwi'&&sandboxKiwi(e)?(trialReady(e)?'paypal-kiwi-sandbox-trial':'paypal-kiwi-sandbox-preview'):'paypal-'+k,amount,delivery,device,e.MODE,contact.email),
+ e.DB.prepare('INSERT INTO shop_order_contacts(order_id,details_json) VALUES(?,?)').bind(id,JSON.stringify(contact))
+ ]);
  return json({url:approval});
 }
-async function sendOrder(e,id){
+async function sendCustomerOrder(e,id,contact){
  let order=await e.DB.prepare('SELECT * FROM paypal_orders WHERE id=?').bind(id).first();
  if(!order||order.mode!==e.MODE||order.status!=='paid'||order.email_sent_at)return;
  const preview=sandboxOrder(order), genuineTrial=trialOrder(order);
@@ -63,8 +72,14 @@ async function sendOrder(e,id){
  // Stop automatic retries before Resend's 24-hour idempotency window expires; investigate manually.
  const attempt=await e.DB.prepare("UPDATE paypal_orders SET email_attempt_at=COALESCE(email_attempt_at,CURRENT_TIMESTAMP) WHERE id=? AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours'))").bind(id).run();
  if(!attempt.meta.changes)return;
- const recipient=trial?trial.recipient:e.MODE==='test'?e.TEST_EMAIL:order.email;
+ const recipient=trial?trial.recipient:customerRecipient(e,order);
  const body={from:e.EMAIL_FROM,to:[recipient],subject:(e.MODE==='test'?'TEST | ':'')+'BigFun order '+id,text:'Thank you for your BigFun purchase. Order: '+id+'\nProduct: '+order.product+'\nTotal paid: NZD '+(order.amount_total/100).toFixed(2)+'\n'+(genuineTrial?'SANDBOX TEST ONLY. A genuine temporary trial code is included. No permanent licence has been issued.':preview?'SANDBOX TEST ONLY. No real licence has been issued.':order.product==='kiwi'?'Your full software licence is included below.':'Your order is awaiting dispatch. Contact bob@bigfun.co.nz for assistance.')};
+ if(contact){
+ body.text='Hi '+contact.name+',\n\n'+body.text+'\n\nCustomer email: '+contact.email+'\nContact number: '+contact.phone;
+ if(order.mode==='test')body.text+='\nTEST PAYMENT ONLY - no real money charged. This email is routed to the configured test inbox.';
+ if(order.product==='pulse')body.text+='\n\nDelivery address:\n'+deliveryText(contact.delivery)+'\nShipping: NZD '+(order.shipping_amount/100).toFixed(2)+'\nDelivery instructions: '+(contact.delivery.instructions||'None')+(order.mode==='test'?'\nTEST ORDER - no goods will be dispatched.':'\nBigFun will arrange dispatch manually.');
+ body.reply_to=['bob@bigfun.co.nz'];
+ }
  if(trial){
  body.text+='\n\nYour Kiwi-Booth trial activation code:\n'+trial.code+'\n\nRedeem before: '+new Date(trial.expires).toISOString()+' (UTC). Enter the code in Kiwi-Booth trial activation. The trial service lasts four hours after redemption. This is not a permanent licence. Download the installer from '+new URL('/download-trial.html',e.SITE_URL).href+'. No paid configuration file is included in this test.';
  }else if(preview){
@@ -81,6 +96,16 @@ async function sendOrder(e,id){
  await e.DB.prepare("UPDATE paypal_orders SET email_id=?,email_sent_at=CURRENT_TIMESTAMP,fulfilment=CASE WHEN product='kiwi' THEN 'digital' ELSE fulfilment END WHERE id=? AND email_sent_at IS NULL").bind(sent.id,id).run();
 }
 
+async function sendOrder(e,id){
+ await ensureContacts(e.DB);
+ const order=await e.DB.prepare('SELECT * FROM paypal_orders WHERE id=?').bind(id).first();
+ if(!order||order.mode!==e.MODE||order.status!=='paid')return;
+ const record=await getContact(e.DB,id);
+ // Independent fulfilment paths: a trial issuer failure must not prevent the paid-order alert.
+ // Do not report a verified payment as failed because email is temporarily unavailable.
+ if(record){try{await sendCompanyOrder(e,order,record);}catch(error){console.error('Company notification pending:',error.message);}}
+ try{await sendCustomerOrder(e,id,record?.details);}catch(error){console.error('Customer fulfilment pending:',error.message);}
+}
 async function reconcile(e,sid,captureApproved){
  if(typeof sid!=='string'||!/^[A-Z0-9]{5,40}$/.test(sid))return 'unknown';
  const row=await e.DB.prepare('SELECT * FROM paypal_orders WHERE session_id=?').bind(sid).first();
@@ -92,7 +117,7 @@ async function reconcile(e,sid,captureApproved){
    if(row.product==='kiwi'&&(!enabled(e,'kiwi')||sandboxOrder(row)&&!sandboxKiwi(e)||trialOrder(row)&&!trialReady(e)||!sandboxOrder(row)&&!(e.KIWI_ENABLED==='true'&&e.KIWI_CLIENT_VERIFIED==='true'&&e.KIWI_LICENCE_ISSUER)))return 'pending';
    const unit=order.purchase_units[0];
    if(row.product==='pulse'&&unit.shipping?.address?.country_code!=='NZ')return 'unsupported_shipping';
-   const email=order.payer?.email_address||order.payment_source?.paypal?.email_address;
+   const email=row.email||order.payer?.email_address||order.payment_source?.paypal?.email_address;
    if(!email)return 'missing_email';
    try{await paypal(e,'/v2/checkout/orders/'+sid+'/capture',{},row.id+'-capture');}catch(error){if(error.status!==422&&error.status!==409)throw error;}
    order=await paypal(e,'/v2/checkout/orders/'+sid);
@@ -106,7 +131,7 @@ async function reconcile(e,sid,captureApproved){
    }
    return 'pending';
  }
- const unit=order.purchase_units[0],email=order.payer?.email_address||order.payment_source?.paypal?.email_address;
+ const unit=order.purchase_units[0],email=row.email||order.payer?.email_address||order.payment_source?.paypal?.email_address;
  const shipping=unit.shipping||null;
  if(!email||row.product==='pulse'&&shipping?.address?.country_code!=='NZ')throw Error('Missing verified customer details');
  await e.DB.prepare("UPDATE paypal_orders SET status='paid',paid_at=CURRENT_TIMESTAMP,email=?,amount_total=?,shipping_json=?,capture_id=? WHERE id=? AND status!='paid'").bind(email,row.expected_amount+row.shipping_amount,shipping?JSON.stringify(shipping):null,capture.id,row.id).run();
@@ -139,6 +164,6 @@ export default {
  }catch(error){console.error('Shop operation failed:',error.message);return err('Shop operation temporarily unavailable',503);}
  },
  async scheduled(_event,e,ctx){
- ctx.waitUntil((async()=>{const rows=await e.DB.prepare("SELECT id FROM paypal_orders WHERE mode=? AND status='paid' AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours')) LIMIT 25").bind(e.MODE).all();for(const row of rows.results){try{await sendOrder(e,row.id);}catch{console.error('Order email retry failed',row.id);}}})());
+ ctx.waitUntil((async()=>{await ensureContacts(e.DB);const rows=await e.DB.prepare("SELECT o.id FROM paypal_orders o LEFT JOIN shop_order_contacts c ON c.order_id=o.id WHERE o.mode=? AND o.status='paid' AND ((o.email_sent_at IS NULL AND (o.email_attempt_at IS NULL OR o.email_attempt_at>datetime('now','-23 hours'))) OR (c.order_id IS NOT NULL AND c.company_email_sent_at IS NULL AND (c.company_email_attempt_at IS NULL OR c.company_email_attempt_at>datetime('now','-23 hours')))) ORDER BY o.paid_at LIMIT 25").bind(e.MODE).all();for(const row of rows.results){try{await sendOrder(e,row.id);}catch{console.error('Order email retry failed',row.id);}}})());
  }
 };
