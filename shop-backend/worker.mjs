@@ -9,7 +9,8 @@ const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control
 const err=(message,status=400)=>json({error:message},status);
 function base(e){if(e.MODE==='test')return 'https://api-m.sandbox.paypal.com';if(e.MODE==='live')return 'https://api-m.paypal.com';throw Error('Invalid payment mode');}
 function cents(v){return /^\d{1,8}$/.test(String(v))?Number(v):null;}
-function price(e,k){return k==='kiwi'?(sandboxKiwi(e)?100:38900):9500;}
+function currency(e,k){return k==='kiwi'&&e.KIWI_USD_CHECKOUT==='true'?'USD':'NZD';}
+function price(e,k){return k==='kiwi'?(sandboxKiwi(e)?100:(currency(e,k)==='USD'?15900:38900)):9500;}
 function shipping(e,k){return k==='kiwi'?0:cents(e.NZ_SHIPPING_CENTS);}
 function configured(e){return ['test','live'].includes(e.MODE)&&!!e.PAYPAL_CLIENT_ID&&!!e.PAYPAL_CLIENT_SECRET&&!!e.PAYPAL_WEBHOOK_ID&&!!e.PAYPAL_MERCHANT_ID&&!!e.RESEND_API_KEY&&!!e.EMAIL_FROM&&(e.MODE!=='test'||!!e.TEST_EMAIL);}
 function sandboxKiwi(e){return e.MODE==='test'&&e.KIWI_SANDBOX_CHECKOUT==='true'&&(e.KIWI_TRIAL_EMAIL_TEST!=='true'||trialReady(e));}
@@ -24,7 +25,7 @@ async function paypal(e,path,body,key){
  const r=await fetch(base(e)+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation',...(key?{'PayPal-Request-Id':key}:{})},body:body===undefined?undefined:JSON.stringify(body)});
  if(!r.ok){const error=Error('PayPal request failed: '+r.status);error.status=r.status;throw error;}return r.json();
 }
-function catalogue(e){return json({mode:e.MODE,products:Object.fromEntries(Object.keys(products).map(k=>[k,{available:enabled(e,k),amount:price(e,k),shipping:shipping(e,k),...(k==='kiwi'&&sandboxKiwi(e)?{sandboxPreview:true,trialEmailTest:trialReady(e)}:{})}])),trialUrl:'/download-trial.html'});}
+function catalogue(e){return json({mode:e.MODE,products:Object.fromEntries(Object.keys(products).map(k=>[k,{available:enabled(e,k),amount:price(e,k),shipping:shipping(e,k),currency:currency(e,k),...(k==='kiwi'&&sandboxKiwi(e)?{sandboxPreview:true,trialEmailTest:trialReady(e)}:{})}])),trialUrl:'/download-trial.html'});}
 async function body(req,e){
  if(req.headers.get('Origin')!==new URL(e.SITE_URL).origin||!req.headers.get('Content-Type')?.startsWith('application/json'))throw Error('Invalid origin or content type');
  const raw=await req.text();if(raw.length>8192)throw Error('Request too large');return JSON.parse(raw);
@@ -38,7 +39,8 @@ async function checkout(req,e){
  const device=null; // Legacy database column; no device code collected on the website.
  const id=crypto.randomUUID(),site=new URL(e.SITE_URL),amount=price(e,k),delivery=shipping(e,k);
  if(site.protocol!=='https:')throw Error('HTTPS site required');
- const money=n=>({currency_code:'NZD',value:amountValue(n)});
+ const orderCurrency=currency(e,k);
+ const money=n=>({currency_code:orderCurrency,value:amountValue(n)});
  const request={intent:'CAPTURE',purchase_units:[{reference_id:id,custom_id:id,description:products[k].label,amount:{...money(amount+delivery),breakdown:{item_total:money(amount),shipping:money(delivery)}},items:[{name:products[k].label,unit_amount:money(amount),quantity:'1',category:k==='pulse'?'PHYSICAL_GOODS':'DIGITAL_GOODS'}]}],payment_source:{paypal:{experience_context:{brand_name:'BigFun',user_action:'PAY_NOW',shipping_preference:k==='pulse'?'SET_PROVIDED_ADDRESS':'NO_SHIPPING',return_url:new URL('/shop.html?checkout=approved',site).href,cancel_url:new URL('/shop.html?checkout=cancelled',site).href}}}};
  if(k==='pulse')request.purchase_units[0].shipping=paypalShipping(contact);
  const order=await paypal(e,'/v2/checkout/orders',request,id);
@@ -46,7 +48,7 @@ async function checkout(req,e){
  if(!approval||!order.id)throw Error('Missing approval URL');
  const u=new URL(approval);if(u.protocol!=='https:'||!['www.paypal.com','www.sandbox.paypal.com'].includes(u.hostname))throw Error('Unexpected approval URL');
  await e.DB.batch([
- e.DB.prepare('INSERT INTO paypal_orders(id,session_id,product,price_id,expected_amount,shipping_amount,device,mode,email) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,order.id,k,k==='kiwi'&&sandboxKiwi(e)?(trialReady(e)?'paypal-kiwi-sandbox-trial':'paypal-kiwi-sandbox-preview'):'paypal-'+k,amount,delivery,device,e.MODE,contact.email),
+ e.DB.prepare('INSERT INTO paypal_orders(id,session_id,product,price_id,expected_amount,shipping_amount,device,mode,email,currency) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,order.id,k,k==='kiwi'&&sandboxKiwi(e)?(trialReady(e)?'paypal-kiwi-sandbox-trial':'paypal-kiwi-sandbox-preview'):'paypal-'+k,amount,delivery,device,e.MODE,contact.email,orderCurrency),
  e.DB.prepare('INSERT INTO shop_order_contacts(order_id,details_json) VALUES(?,?)').bind(id,JSON.stringify(contact))
  ]);
  return json({url:approval});
@@ -73,7 +75,7 @@ async function sendCustomerOrder(e,id,contact){
  const attempt=await e.DB.prepare("UPDATE paypal_orders SET email_attempt_at=COALESCE(email_attempt_at,CURRENT_TIMESTAMP) WHERE id=? AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours'))").bind(id).run();
  if(!attempt.meta.changes)return;
  const recipient=trial?trial.recipient:customerRecipient(e,order);
- const body={from:e.EMAIL_FROM,to:[recipient],subject:(e.MODE==='test'?'TEST | ':'')+'BigFun order '+id,text:'Thank you for your BigFun purchase. Order: '+id+'\nProduct: '+order.product+'\nTotal paid: NZD '+(order.amount_total/100).toFixed(2)+'\n'+(genuineTrial?'SANDBOX TEST ONLY. A genuine temporary trial code is included. No permanent licence has been issued.':preview?'SANDBOX TEST ONLY. No real licence has been issued.':order.product==='kiwi'?'Your full software licence is included below.':'Your order is awaiting dispatch. Contact bob@bigfun.co.nz for assistance.')};
+ const body={from:e.EMAIL_FROM,to:[recipient],subject:(e.MODE==='test'?'TEST | ':'')+'BigFun order '+id,text:'Thank you for your BigFun purchase. Order: '+id+'\nProduct: '+order.product+'\nTotal paid: '+(order.currency??'NZD')+' '+(order.amount_total/100).toFixed(2)+'\n'+(genuineTrial?'SANDBOX TEST ONLY. A genuine temporary trial code is included. No permanent licence has been issued.':preview?'SANDBOX TEST ONLY. No real licence has been issued.':order.product==='kiwi'?'Your full software licence is included below.':'Your order is awaiting dispatch. Contact bob@bigfun.co.nz for assistance.')};
  if(contact){
  body.text='Hi '+contact.name+',\n\n'+body.text+'\n\nCustomer email: '+contact.email+'\nContact number: '+contact.phone;
  if(order.mode==='test')body.text+='\nTEST PAYMENT ONLY - no real money charged. This email is routed to the configured test inbox.';
