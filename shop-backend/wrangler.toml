@@ -12,7 +12,9 @@ MODE = "test"
 SITE_URL = "https://bigfun-co-nz.kiwibooth-nz.workers.dev"
 # PULSE_ENABLED is managed in the dashboard; keep_vars preserves its existing setting.
 KIWI_ENABLED = "false"
-KIWI_SANDBOX_CHECKOUT = "true" # Test payments and clearly labelled dummy delivery only.
+KIWI_SANDBOX_CHECKOUT = "true" # Sandbox payments only.
+# KIWI_TRIAL_EMAIL_TEST is a dashboard-managed opt-in; defaults off.
+# TRIAL_ISSUER_SECRET must be a secret matching the trial Worker.
 KIWI_CLIENT_VERIFIED = "false"
 # Add a private KIWI_LICENCE_ISSUER service binding only after the real app format is verified.
 TRIAL_URL = ""
@@ -21,6 +23,10 @@ TRIAL_URL = ""
 binding = "DB"
 database_name = "bigfun-orders"
 database_id = "e16e1a36-6150-4dac-bb82-ebb0b4ffcf15"
+
+[[services]]
+binding = "KIWI_TRIAL_ISSUER"
+service = "kiwi-booth-trial-f95a737c81"
 
 [triggers]
 crons = ["*/10 * * * *"]

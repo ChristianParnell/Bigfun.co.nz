@@ -8,3 +8,6 @@ test('live mode cannot use sandbox checkout, even with sandbox flag enabled',asy
 test('missing credentials or sandbox flag keeps preview unavailable',async()=>{assert.equal((await catalogue({...base,RESEND_API_KEY:''})).products.kiwi.available,false);assert.equal((await catalogue({...base,KIWI_SANDBOX_CHECKOUT:'false'})).products.kiwi.available,false);});
 
 test('regular software price remains NZ$389 outside sandbox preview',async()=>{const c=await catalogue({...base,KIWI_SANDBOX_CHECKOUT:'false'});assert.equal(c.products.kiwi.amount,38900);assert.equal(c.products.pulse.amount,9500);});
+
+test('trial opt-in without binding or secret disables sandbox software checkout',async()=>{const c=await catalogue({...base,KIWI_TRIAL_EMAIL_TEST:'true'});assert.equal(c.products.kiwi.available,false);});
+test('configured genuine trial test is advertised, not in live mode',async()=>{const env={...base,KIWI_TRIAL_EMAIL_TEST:'true',TRIAL_ISSUER_SECRET:'a'.repeat(64),KIWI_TRIAL_ISSUER:{fetch(){}}};assert.equal((await catalogue(env)).products.kiwi.trialEmailTest,true);assert.equal((await catalogue({...env,MODE:'live'})).products.kiwi.trialEmailTest,undefined);});

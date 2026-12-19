@@ -35,6 +35,7 @@ async function load() {
     $('mode').hidden=catalogue.mode!=='test';
     $('mode').textContent='TEST SHOP — no real money is charged.';
     $('kiwi-test-note').hidden=!(catalogue.mode==='test'&&catalogue.products.kiwi.sandboxPreview);
+    if(catalogue.products.kiwi.trialEmailTest) $('kiwi-test-note').textContent='NZ$1 sandbox test. No real money is charged. A genuine temporary trial code will be sent to the configured test inbox, not a permanent licence.';
     $('kiwi-buy').textContent=catalogue.mode==='test'&&catalogue.products.kiwi.sandboxPreview?'Test purchase with PayPal ↗':'Buy full licence with PayPal ↗';
     for (const key of ['pulse','kiwi']) {
       const product=catalogue.products[key];

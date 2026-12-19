@@ -1,4 +1,5 @@
 import {requestLicenceBundle,readLicenceBundle} from './licence-bundle.mjs';
+import {trialReady,trialOrder,issueTrial,readTrialBundle} from './trial-email-test.mjs';
 import {downloadTrial} from './trial-download.mjs';
 import {amountValue,validateOrder,completedCapture} from './paypal.mjs';
 const products={pulse:{label:'BFIO board',enabled:'PULSE_ENABLED'},kiwi:{label:'Kiwi-Booth software licence',enabled:'KIWI_ENABLED'}};
@@ -9,9 +10,9 @@ function cents(v){return /^\d{1,8}$/.test(String(v))?Number(v):null;}
 function price(e,k){return k==='kiwi'?(sandboxKiwi(e)?100:38900):9500;}
 function shipping(e,k){return k==='kiwi'?0:cents(e.NZ_SHIPPING_CENTS);}
 function configured(e){return ['test','live'].includes(e.MODE)&&!!e.PAYPAL_CLIENT_ID&&!!e.PAYPAL_CLIENT_SECRET&&!!e.PAYPAL_WEBHOOK_ID&&!!e.PAYPAL_MERCHANT_ID&&!!e.RESEND_API_KEY&&!!e.EMAIL_FROM&&(e.MODE!=='test'||!!e.TEST_EMAIL);}
-function sandboxKiwi(e){return e.MODE==='test'&&e.KIWI_SANDBOX_CHECKOUT==='true';}
+function sandboxKiwi(e){return e.MODE==='test'&&e.KIWI_SANDBOX_CHECKOUT==='true'&&(e.KIWI_TRIAL_EMAIL_TEST!=='true'||trialReady(e));}
 function enabled(e,k){return !!products[k]&&configured(e)&&price(e,k)>0&&shipping(e,k)!==null&&(k==='kiwi'&&sandboxKiwi(e)||e[products[k].enabled]==='true'&&(k==='pulse'||!!e.KIWI_LICENCE_ISSUER&&e.KIWI_CLIENT_VERIFIED==='true'));}
-function sandboxOrder(order){return order.product==='kiwi'&&order.mode==='test'&&order.price_id==='paypal-kiwi-sandbox-preview';}
+function sandboxOrder(order){return order.product==='kiwi'&&order.mode==='test'&&(order.price_id==='paypal-kiwi-sandbox-preview'||trialOrder(order));}
 async function auth(e){
  const r=await fetch(base(e)+'/v1/oauth2/token',{method:'POST',headers:{Authorization:'Basic '+btoa(e.PAYPAL_CLIENT_ID+':'+e.PAYPAL_CLIENT_SECRET),'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=client_credentials'});
  if(!r.ok)throw Error('PayPal authentication failed: '+r.status);return (await r.json()).access_token;
@@ -21,7 +22,7 @@ async function paypal(e,path,body,key){
  const r=await fetch(base(e)+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation',...(key?{'PayPal-Request-Id':key}:{})},body:body===undefined?undefined:JSON.stringify(body)});
  if(!r.ok){const error=Error('PayPal request failed: '+r.status);error.status=r.status;throw error;}return r.json();
 }
-function catalogue(e){return json({mode:e.MODE,products:Object.fromEntries(Object.keys(products).map(k=>[k,{available:enabled(e,k),amount:price(e,k),shipping:shipping(e,k),...(k==='kiwi'&&sandboxKiwi(e)?{sandboxPreview:true}:{})}])),trialUrl:'/download-trial.html'});}
+function catalogue(e){return json({mode:e.MODE,products:Object.fromEntries(Object.keys(products).map(k=>[k,{available:enabled(e,k),amount:price(e,k),shipping:shipping(e,k),...(k==='kiwi'&&sandboxKiwi(e)?{sandboxPreview:true,trialEmailTest:trialReady(e)}:{})}])),trialUrl:'/download-trial.html'});}
 async function body(req,e){
  if(req.headers.get('Origin')!==new URL(e.SITE_URL).origin||!req.headers.get('Content-Type')?.startsWith('application/json'))throw Error('Invalid origin or content type');
  const raw=await req.text();if(raw.length>2048)throw Error('Request too large');return JSON.parse(raw);
@@ -38,13 +39,20 @@ async function checkout(req,e){
  const approval=order.links?.find(l=>['payer-action','approve'].includes(l.rel))?.href;
  if(!approval||!order.id)throw Error('Missing approval URL');
  const u=new URL(approval);if(u.protocol!=='https:'||!['www.paypal.com','www.sandbox.paypal.com'].includes(u.hostname))throw Error('Unexpected approval URL');
- await e.DB.prepare('INSERT INTO paypal_orders(id,session_id,product,price_id,expected_amount,shipping_amount,device,mode) VALUES(?,?,?,?,?,?,?,?)').bind(id,order.id,k,k==='kiwi'&&sandboxKiwi(e)?'paypal-kiwi-sandbox-preview':'paypal-'+k,amount,delivery,device,e.MODE).run();
+ await e.DB.prepare('INSERT INTO paypal_orders(id,session_id,product,price_id,expected_amount,shipping_amount,device,mode) VALUES(?,?,?,?,?,?,?,?)').bind(id,order.id,k,k==='kiwi'&&sandboxKiwi(e)?(trialReady(e)?'paypal-kiwi-sandbox-trial':'paypal-kiwi-sandbox-preview'):'paypal-'+k,amount,delivery,device,e.MODE).run();
  return json({url:approval});
 }
 async function sendOrder(e,id){
  let order=await e.DB.prepare('SELECT * FROM paypal_orders WHERE id=?').bind(id).first();
  if(!order||order.mode!==e.MODE||order.status!=='paid'||order.email_sent_at)return;
- const preview=sandboxOrder(order);
+ const preview=sandboxOrder(order), genuineTrial=trialOrder(order);
+ if(genuineTrial&&!order.licence_json){
+   const grant=await issueTrial(e,order);
+   await e.DB.prepare('UPDATE paypal_orders SET licence_json=? WHERE id=? AND licence_json IS NULL').bind(JSON.stringify(grant),id).run();
+   order=await e.DB.prepare('SELECT * FROM paypal_orders WHERE id=?').bind(id).first();
+ }
+ const trial=genuineTrial?readTrialBundle(JSON.parse(order.licence_json)):null;
+ if(trial&&trial.expires<=Date.now())throw Error('Stored trial code expired; administrator recovery required');
  if(order.product==='kiwi'&&!preview&&(!e.KIWI_LICENCE_ISSUER||e.KIWI_CLIENT_VERIFIED!=='true'))throw Error('Kiwi-Booth fulfilment not verified');
  if(order.product==='kiwi'&&!preview&&!order.licence_json){
  const licence=JSON.stringify(await requestLicenceBundle(e.KIWI_LICENCE_ISSUER,order));
@@ -55,9 +63,11 @@ async function sendOrder(e,id){
  // Stop automatic retries before Resend's 24-hour idempotency window expires; investigate manually.
  const attempt=await e.DB.prepare("UPDATE paypal_orders SET email_attempt_at=COALESCE(email_attempt_at,CURRENT_TIMESTAMP) WHERE id=? AND email_sent_at IS NULL AND (email_attempt_at IS NULL OR email_attempt_at>datetime('now','-23 hours'))").bind(id).run();
  if(!attempt.meta.changes)return;
- const recipient=e.MODE==='test'?e.TEST_EMAIL:order.email;
- const body={from:e.EMAIL_FROM,to:[recipient],subject:(e.MODE==='test'?'TEST | ':'')+'BigFun order '+id,text:'Thank you for your BigFun purchase. Order: '+id+'\nProduct: '+order.product+'\nTotal paid: NZD '+(order.amount_total/100).toFixed(2)+'\n'+(preview?'SANDBOX TEST ONLY. No real licence has been issued.':order.product==='kiwi'?'Your full software licence is included below.':'Your order is awaiting dispatch. Contact bob@bigfun.co.nz for assistance.')};
- if(preview){
+ const recipient=trial?trial.recipient:e.MODE==='test'?e.TEST_EMAIL:order.email;
+ const body={from:e.EMAIL_FROM,to:[recipient],subject:(e.MODE==='test'?'TEST | ':'')+'BigFun order '+id,text:'Thank you for your BigFun purchase. Order: '+id+'\nProduct: '+order.product+'\nTotal paid: NZD '+(order.amount_total/100).toFixed(2)+'\n'+(genuineTrial?'SANDBOX TEST ONLY. A genuine temporary trial code is included. No permanent licence has been issued.':preview?'SANDBOX TEST ONLY. No real licence has been issued.':order.product==='kiwi'?'Your full software licence is included below.':'Your order is awaiting dispatch. Contact bob@bigfun.co.nz for assistance.')};
+ if(trial){
+ body.text+='\n\nYour Kiwi-Booth trial activation code:\n'+trial.code+'\n\nRedeem before: '+new Date(trial.expires).toISOString()+' (UTC). Enter the code in Kiwi-Booth trial activation. The trial service lasts four hours after redemption. This is not a permanent licence. Download the installer from '+new URL('/download-trial.html',e.SITE_URL).href+'. No paid configuration file is included in this test.';
+ }else if(preview){
  body.text+='\n\nSample activation key: SANDBOX-ONLY-NOT-A-LICENCE\nThe attached file is a delivery test only. Neither the sample key nor the file activates Kiwi-Booth.';
  body.attachments=[{filename:'kiwi-booth-SANDBOX-ONLY.json',content:btoa(JSON.stringify({testOnly:true,activatesSoftware:false,orderId:order.id}))}];
  }else if(order.product==='kiwi'){
@@ -79,7 +89,7 @@ async function reconcile(e,sid,captureApproved){
  let order=await paypal(e,'/v2/checkout/orders/'+sid);
  if(!validateOrder(order,row,e.PAYPAL_MERCHANT_ID))throw Error('Order verification mismatch');
  if(order.status==='APPROVED'&&captureApproved){
-   if(row.product==='kiwi'&&(!enabled(e,'kiwi')||sandboxOrder(row)&&!sandboxKiwi(e)||!sandboxOrder(row)&&!(e.KIWI_ENABLED==='true'&&e.KIWI_CLIENT_VERIFIED==='true'&&e.KIWI_LICENCE_ISSUER)))return 'pending';
+   if(row.product==='kiwi'&&(!enabled(e,'kiwi')||sandboxOrder(row)&&!sandboxKiwi(e)||trialOrder(row)&&!trialReady(e)||!sandboxOrder(row)&&!(e.KIWI_ENABLED==='true'&&e.KIWI_CLIENT_VERIFIED==='true'&&e.KIWI_LICENCE_ISSUER)))return 'pending';
    const unit=order.purchase_units[0];
    if(row.product==='pulse'&&unit.shipping?.address?.country_code!=='NZ')return 'unsupported_shipping';
    const email=order.payer?.email_address||order.payment_source?.paypal?.email_address;
