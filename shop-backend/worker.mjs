@@ -6,7 +6,7 @@ const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control
 const err=(message,status=400)=>json({error:message},status);
 function base(e){if(e.MODE==='test')return 'https://api-m.sandbox.paypal.com';if(e.MODE==='live')return 'https://api-m.paypal.com';throw Error('Invalid payment mode');}
 function cents(v){return /^\d{1,8}$/.test(String(v))?Number(v):null;}
-function price(e,k){return k==='kiwi'?38900:9500;}
+function price(e,k){return k==='kiwi'?(sandboxKiwi(e)?100:38900):9500;}
 function shipping(e,k){return k==='kiwi'?0:cents(e.NZ_SHIPPING_CENTS);}
 function configured(e){return ['test','live'].includes(e.MODE)&&!!e.PAYPAL_CLIENT_ID&&!!e.PAYPAL_CLIENT_SECRET&&!!e.PAYPAL_WEBHOOK_ID&&!!e.PAYPAL_MERCHANT_ID&&!!e.RESEND_API_KEY&&!!e.EMAIL_FROM&&(e.MODE!=='test'||!!e.TEST_EMAIL);}
 function sandboxKiwi(e){return e.MODE==='test'&&e.KIWI_SANDBOX_CHECKOUT==='true';}
